@@ -1,0 +1,13 @@
+diff --git a/transport/inject-rules.js b/transport/inject-rules.js
+--- a/transport/inject-rules.js
++++ b/transport/inject-rules.js
+@@ -72,7 +72,8 @@ function matchRule(rule, text, msg, logger) {
+  * 规则数组里没有任何 enabled 的 hasImage 规则时, 自动追加内置读图兜底(默认行为与旧版一致)。
+  */
+ export function applyInjectRules(body, msg, rules, logger, imageHintAuto = true) {
+-    const text = (msg.content ?? '') || '';
++    // 条件匹配同时看拼好的正文: 引用块(📷 被引用的图片: 路径)只存在于 body 里, 不在 msg.content
++    const text = [msg.content ?? '', body].filter(Boolean).join('\n');
+     const enabled = (rules ?? []).filter(r => r.enabled);
+     const hasUserImageRule = enabled.some(r => r.conditions.hasImage);
+     const active = hasUserImageRule || !imageHintAuto ? enabled : [...enabled, LEGACY_IMAGE_RULE];
