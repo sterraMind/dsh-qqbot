@@ -11,6 +11,7 @@
  */
 import type { Logger, ReplyTarget } from '../types.js';
 import type { QQBotSender, StreamSessionLike } from './outbound-buffer.js';
+import { stripInjectedTags } from './strip-artifacts.js';
 
 export interface StreamingWriterDeps {
   bot: QQBotSender;
@@ -140,8 +141,13 @@ export class StreamingWriter {
       }
     }
 
+    // ★ 2026-11-28：流式通道**不经过** send()/sendRichOutbound，出站清洗链碰不到它 ——
+    //   模型照抄的 <system-reminder> / <thinking> 块和 [rf:xxx] 短号会原样漏给用户。
+    //   update 每次推的是**全量全文**，所以对全文清洗是安全的（不是逐增量洗）。
+    const outText = stripInjectedTags(this.fullText, { stripRefTag: true, partialTail: true });
+    if (!outText.trim()) return; // 当前整段都是注入内容（例如只吐了一个 thinking 块）→ 这条不推，等后续增量
     try {
-      await this.session.update(this.fullText);
+      await this.session.update(outText);
       this.sentChunkCount++;
     } catch (err) {
       // ★★ 2026-11-14 修（审查发现）：**最后一次 update 失败会让句尾永久丢失** ——
@@ -156,7 +162,9 @@ export class StreamingWriter {
         // ★ 2026-11-14（CodeRabbit）：等待期间可能已被 abort —— 不重查就会在
         //   abort 之后把全文再 update 一次，把 abort 排队的 complete() 覆盖掉。
         if (this.aborted) return;
-        await this.session.update(this.fullText);
+        const retryText = stripInjectedTags(this.fullText, { stripRefTag: true, partialTail: true });
+        if (!retryText.trim()) return;
+        await this.session.update(retryText);
         this.sentChunkCount++;
       } catch (err2) {
         this.deps.logger.warn(

@@ -77,12 +77,12 @@ async function settle() {
   await vi.dynamicImportSettled();
 }
 
-function router(mode: 'adaptive' | 'passive' = 'adaptive') {
+function router(mode: 'adaptive' | 'passive' = 'adaptive', extra: Partial<ImQQBotConfig> = {}) {
   const record = {
     sessionKey: 'group:peer', replyTarget: { ...target }, lastInboundAt: Date.now(),
     agent: { steer: vi.fn() }, turnStartAt: Date.now(),
   } as unknown as SessionRecord;
-  const config = { dataRoot: root, streaming: false, textChunkLimit: 4500, outboundMode: mode, showToolResults: true } as ImQQBotConfig;
+  const config = { dataRoot: root, streaming: false, textChunkLimit: 4500, outboundMode: mode, showToolResults: true, ...extra } as ImQQBotConfig;
   const handler = createOutboundHandler({ findBySessionId: () => record } as unknown as SessionManager, bot, config, logger);
   const emit = (type: string, data: Record<string, unknown>) => handler({ header: { id: 'session' } }, { type, data });
   const reply = (text: string) => emit('assistant/message', { message: { content: [{ type: 'text', text }] } });
@@ -414,11 +414,42 @@ describe('宿主执行变换后的发送', () => {
       if (ctx.source === 'assistant/message') ctx.transform(splitLines);
       return next();
     });
-    const h = router();
+    // 本用例验证来源过滤，不验证回合正文聚合，故关掉单正文模式
+    const h = router('adaptive', { turnSingleBody: false });
     h.reply('甲\n乙');
     h.emit('tool/call', { callId: 'call', name: 'read_file', arguments: '{}' });
     h.emit('tool/result', { message: { source: { callId: 'call' } } });
     await settle();
     expect(sent.map((message) => message.text)).toEqual(['甲', '乙', '工具结果\n第二行']);
+  });
+});
+
+describe('单正文模式（turnSingleBody，默认开）', () => {
+  it('同一回合多段正文只发最后一段', async () => {
+    const h = router();
+    h.reply('第一段正文');
+    h.reply('第二段正文');
+    await settle();
+    h.emit('turn/end', { reason: { kind: 'completed' } });
+    await settle();
+    expect(sent.map((message) => message.text)).toEqual(['第二段正文']);
+  });
+
+  it('正文后面还有工具调用时丢弃这段过程正文', async () => {
+    const h = router();
+    h.reply('我先看看文件');
+    h.emit('tool/call', { callId: 'call', name: 'read_file', arguments: '{}' });
+    h.emit('tool/result', { message: { source: { callId: 'call' } } });
+    h.emit('turn/end', { reason: { kind: 'completed' } });
+    await settle();
+    expect(sent.map((message) => message.text)).toEqual(['工具结果\n第二行']);
+  });
+
+  it('turnSingleBody:false 时每段正文立即发出', async () => {
+    const h = router('adaptive', { turnSingleBody: false });
+    h.reply('第一段正文');
+    h.reply('第二段正文');
+    await settle();
+    expect(sent.map((message) => message.text)).toEqual(['第一段正文', '第二段正文']);
   });
 });

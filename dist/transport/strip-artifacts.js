@@ -33,6 +33,36 @@ const TIME_HEAD_WHOLE_LINE_RE = /^[ \t]*(?:\[\d{4}-\d{2}-\d{2}[^\]\n]{0,16}?\d{1
 /** 表情占位符：`【表情: 微笑】` / `【表情：狂笑】` */
 const FACE_PLACEHOLDER_RE = /【表情[:：]\s*[^】]{1,24}】/g;
 /**
+ * 注入/推理标签：模型会把上下文里的渲染痕迹照抄到正文。
+ *   · 成对标签整体吃掉（连内容）：`<system-reminder>…</system-reminder>`、`<thinking>…</thinking>` 等；
+ *   · 落单标记只吃标记本身：`</thinking>`、`<system-reminder>`（模型有时只抄一半）；
+ *   · 只匹配这几个固定标签名，正文里正常的尖括号（a<b、<3、<div>）一律不碰。
+ */
+const PAIRED_INJECTED_RE = /<(system-reminder|thinking|analysis|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const LONE_INJECTED_TAG_RE = /<\/?(?:system-reminder|thinking|analysis|reasoning)\b[^>]*>/gi;
+/** 流式途中的半个块：只有开标签、还没等到闭合 → 从开标签起全部丢掉（partialTail 时启用） */
+const OPEN_TAIL_INJECTED_RE = /<(system-reminder|thinking|analysis|reasoning)\b[^>]*>[\s\S]*$/i;
+/** 引用短号 [rf:xxx]：只在流式通道里删（静态通道要靠它查台账，删了引用功能就失效） */
+const REF_TAG_LOOSE_RE = /\[rf:[^\]\s]{1,32}\]/gi;
+/**
+ * 清掉注入/推理标签。
+ * @param opts.stripRefTag 连 [rf:xxx] 一起删（流式通道用；静态通道不要传，否则引用查表失效）
+ * @param opts.partialTail 文本可能只是半截（流式）→ 未闭合的块从开标签起全部丢掉
+ */
+export function stripInjectedTags(text, opts) {
+    let out = String(text ?? '');
+    if (!out)
+        return out;
+    out = out.replace(PAIRED_INJECTED_RE, '');
+    // 顺序要紧：未闭合的块必须在删落单标记**之前**处理，否则开标签先被删掉就认不出这个块了
+    if (opts?.partialTail === true)
+        out = out.replace(OPEN_TAIL_INJECTED_RE, '');
+    out = out.replace(LONE_INJECTED_TAG_RE, '');
+    if (opts?.stripRefTag === true)
+        out = out.replace(REF_TAG_LOOSE_RE, '');
+    return out;
+}
+/**
  * 清洗一段将要发出去的正文。
  *
  * ⚠️ **两个开关默认都关**（2026-11-19 主人定）：默认行为与旧版逐字一致，
@@ -58,6 +88,10 @@ export function stripOutboundArtifacts(text, cfg) {
         //   这样句中断开的地方仍然有分隔，又不会留一串空格。
         out = out.replace(FACE_PLACEHOLDER_RE, '\u0000').replace(/[ \t]*\u0000[ \t]*/g, ' ');
         out = out.replace(/\u0000/g, ' ');
+    }
+    if (cfg?.stripInjectedTags !== false) {
+        // 注入/推理标签不是排版，是上下文渲染残留 → 默认就清（想留可配 stripInjectedTags=false）
+        out = stripInjectedTags(out, {});
     }
     if (out === text)
         return text; // 没改动就原样返回，避免无谓的 trim 副作用

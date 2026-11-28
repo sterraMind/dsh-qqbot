@@ -668,6 +668,9 @@ async function installLiveSettings(ctx, live, logger, nsOverride) {
         // ★ 2026-11-19 审查：issue #72/#73 的四个字段，panel 要能看到当前值
         stripTimeHead: live.stripTimeHead,
         stripFacePlaceholder: live.stripFacePlaceholder,
+        // ★ 2026-11-28：单正文聚合与注入标签清洗（panel 要能看到当前值）
+        turnSingleBody: live.turnSingleBody,
+        stripInjectedTags: live.stripInjectedTags,
         turnErrorMode: live.turnErrorMode,
         turnErrorSilentPattern: live.turnErrorSilentPattern,
         // ★ 2026-11-21 issue #77：工具报错策略（panel 要能看到当前值）
@@ -734,6 +737,11 @@ async function installLiveSettings(ctx, live, logger, nsOverride) {
                 live.stripTimeHead = next.stripTimeHead;
             if (typeof next.stripFacePlaceholder === 'boolean')
                 live.stripFacePlaceholder = next.stripFacePlaceholder;
+            // ★ 2026-11-28：面板改了要热生效（同一个坑：只进 schema 不进 sync 就得重启）
+            if (typeof next.turnSingleBody === 'boolean')
+                live.turnSingleBody = next.turnSingleBody;
+            if (typeof next.stripInjectedTags === 'boolean')
+                live.stripInjectedTags = next.stripInjectedTags;
             if (next.turnErrorMode === 'notify' || next.turnErrorMode === 'friendly'
                 || next.turnErrorMode === 'silent' || next.turnErrorMode === 'regex') {
                 live.turnErrorMode = next.turnErrorMode;

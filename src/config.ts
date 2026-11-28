@@ -310,6 +310,17 @@ export interface GroupAdminConfig {
 export interface EditableConfig {
   /** 插件数据根目录(可选; 缺省=cwd): 表情包/.qqbot/.qqbot-extensions 统一挂其下, 与工作区其他文件分离 */
   dataRoot?: string;
+  /**
+   * 一个回合只发一条正文（2026-11-28，默认 true）。
+   * 宿主每个 step 结束都会派发一次 assistant/message；旧行为每次都直接发一条 ⇒
+   * 「我先查一下 → 查到了 → 结论」在群里变成三条消息。配 false 回到旧行为。
+   */
+  turnSingleBody?: boolean;
+  /**
+   * 出站洗掉注入/推理标签（2026-11-28，默认清；配 false 才留）。
+   * 模型会把上下文里的 `<system-reminder>` / `<thinking>` 块照抄进正文。
+   */
+  stripInjectedTags?: boolean;
   behavior: BehaviorConfig;
   groupAdmin: GroupAdminConfig;
   sticker: {
@@ -814,6 +825,8 @@ export const EditableConfigSchema: Schema<EditableConfig> = Schema.object({
   imageHint: Schema.boolean().default(true).description('图片消息自动追加「看图」内置提示(默认开; 关掉=不再注入那条「把 URL 传给识图工具」)'),
   stripTimeHead: Schema.boolean().default(false).description('出站洗掉行首时间头(默认开, issue #72): 入站给每回合首条盖了 [YYYY-MM-DD 周四 HH:MM], 模型会内化并在回复里自己披一个; 开=发送前剔除(正则含 HH:MM 才删, 正常引用不误伤)'),
   stripFacePlaceholder: Schema.boolean().default(false).description('出站洗掉「【表情: XX】」占位符(默认开, issue #72): 官方 API 发不了 face, 入站只能转写成可读文本, 模型会照抄成裸文字'),
+  turnSingleBody: Schema.boolean().default(true).description('一个回合只发一条正文(默认开, 2026-11-28): 宿主每个 step 结束都会派发一次 assistant/message, 旧行为每次都直接发 ⇒「先查一下→查到了→结论」在群里变成三条消息; 开=过程叙述只留日志、最后一块才发(turn/end 兜底). 关=turnSingleBody=false 回到旧行为'),
+  stripInjectedTags: Schema.boolean().default(true).description('出站洗掉注入/推理标签(默认开, 2026-11-28): 模型会把上下文里的 <system-reminder>/<thinking>/<analysis>/<reasoning> 块照抄进正文; 开=发送前剔除(静态通道不删 [rf:短号], 否则引用查表失效)'),
   turnErrorMode: Schema.union(['notify', 'friendly', 'silent', 'regex']).default('notify').description('回合异常时往群里发什么(issue #73): notify=照常发原文 / friendly=发一句人话(细节只进日志) / silent=完全不发 / regex=按 turnErrorSilentPattern 拦截, 命中的静默、其余照常'),
   latexHint: Schema.boolean().default(false).description('数学公式提示(默认关, 2026-11-20): 勾上后系统提示词里提醒模型「QQ 支持 LaTeX, 可以输出 $…$ 行内公式或 $…$ 居中公式, 也能用 \\textcolor{#hex}{…} 上色」。⚠️ 只在支持 LaTeX 的客户端生效, 旧版 QQ 会显示成源码'),
       sessionKindHint: Schema.boolean().default(true).description('会话类型标注(issue #79, 默认开): 每个会话首次注入一条「渠道=QQ 群聊/私聊 + 群名或对方昵称」。群名走 GET /v2/groups/{openid}/info、昵称走 GET /v2/users/{openid}/info（带缓存），取不到只写渠道'),
@@ -935,6 +948,20 @@ export interface ImQQBotConfig {
   sticker: StickerConfig;
   /** 条件注入规则 */
   injectRules: InjectRuleConfig[];
+  /**
+   * 一个回合只发一条正文（2026-11-28，默认 true）。
+   *
+   * 宿主每个 step 结束都会派发一次 assistant/message；旧行为每次都直接发一条 ⇒
+   * 「我先查一下 → 查到了 → 结论」在群里变成三条消息。开=过程叙述不发、只发最后一块
+   * （turn/end 兜底，保证最后一块不丢）；配 false 回到旧行为。
+   */
+  turnSingleBody?: boolean;
+  /**
+   * 出站洗掉注入/推理标签（2026-11-28，默认 **清**，配 false 才留）。
+   * 模型会把上下文里的 `<system-reminder>` / `<thinking>` 块照抄进正文。
+   * 静态通道不传 stripRefTag（[rf:短号] 要靠它查引用台账）。
+   */
+  stripInjectedTags?: boolean;
   /** 图片消息是否自动追加「看图」内置提示(默认 true)。关掉=不再注入「请把 URL 传给识图工具」那条
    *  —— 模型自己就能读图时可以关它。 */
   imageHint?: boolean;
@@ -1176,6 +1203,8 @@ const ConfigSchemaRaw: Schema<ImQQBotConfig> = Schema.object({
   imageHint: Schema.boolean().default(true).description('图片消息自动追加「看图」内置提示(默认开; 关掉=不再注入那条「把 URL 传给识图工具」)'),
   stripTimeHead: Schema.boolean().default(false).description('出站洗掉行首时间头(默认开, issue #72): 入站给每回合首条盖了 [YYYY-MM-DD 周四 HH:MM], 模型会内化并在回复里自己披一个; 开=发送前剔除(正则含 HH:MM 才删, 正常引用不误伤)'),
   stripFacePlaceholder: Schema.boolean().default(false).description('出站洗掉「【表情: XX】」占位符(默认开, issue #72): 官方 API 发不了 face, 入站只能转写成可读文本, 模型会照抄成裸文字'),
+  turnSingleBody: Schema.boolean().default(true).description('一个回合只发一条正文(默认开, 2026-11-28): 宿主每个 step 结束都会派发一次 assistant/message, 旧行为每次都直接发 ⇒「先查一下→查到了→结论」在群里变成三条消息; 开=过程叙述只留日志、最后一块才发(turn/end 兜底). 关=turnSingleBody=false 回到旧行为'),
+  stripInjectedTags: Schema.boolean().default(true).description('出站洗掉注入/推理标签(默认开, 2026-11-28): 模型会把上下文里的 <system-reminder>/<thinking>/<analysis>/<reasoning> 块照抄进正文; 开=发送前剔除(静态通道不删 [rf:短号], 否则引用查表失效)'),
   turnErrorMode: Schema.union(['notify', 'friendly', 'silent', 'regex']).default('notify').description('回合异常时往群里发什么(issue #73): notify=照常发原文 / friendly=发一句人话(细节只进日志) / silent=完全不发 / regex=按 turnErrorSilentPattern 拦截, 命中的静默、其余照常'),
   latexHint: Schema.boolean().default(false).description('数学公式提示(默认关, 2026-11-20): 勾上后系统提示词里提醒模型「QQ 支持 LaTeX」, 可输出 $…$ 行内公式 / $$…$$ 居中公式 / \\textcolor{#hex}{…} 彩色字。⚠️ 只在支持 LaTeX 的客户端生效, 旧版 QQ 会显示成源码'),
       sessionKindHint: Schema.boolean().default(true).description('会话类型标注(issue #79, 默认开): 每个会话首次注入一条「渠道=QQ 群聊/私聊 + 群名或对方昵称」。群名走 GET /v2/groups/{openid}/info、昵称走 GET /v2/users/{openid}/info（带缓存），取不到只写渠道'),

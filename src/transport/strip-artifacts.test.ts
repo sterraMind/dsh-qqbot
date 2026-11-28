@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stripOutboundArtifacts } from './strip-artifacts.js';
+import { stripInjectedTags, stripOutboundArtifacts } from './strip-artifacts.js';
 
 const ON = { stripTimeHead: true, stripFacePlaceholder: true };
 
@@ -48,6 +48,50 @@ describe('stripOutboundArtifacts — 【表情: XX】（issue #72）', () => {
   it('超长内容不当占位符（防止误伤正常方括号）', () => {
     const s = '【表情: 这是一个特别长的描述超过了二十四个字所以不该被当成占位符】';
     expect(stripOutboundArtifacts(s, ON)).toBe(s);
+  });
+});
+
+describe('stripInjectedTags — 注入/推理标签（2026-11-28）', () => {
+  it('成对标签连内容一起吃掉', () => {
+    expect(stripInjectedTags('前<thinking>悄悄想</thinking>后')).toBe('前后');
+    expect(stripInjectedTags('<system-reminder>注入规则</system-reminder>正文')).toBe('正文');
+  });
+
+  it('落单标记只吃标记本身', () => {
+    expect(stripInjectedTags('正文</thinking>后半')).toBe('正文后半');
+    expect(stripInjectedTags('<system-reminder>正文')).toBe('正文');
+  });
+
+  it('正文里正常的尖括号不动', () => {
+    const s = 'a<b 且 <3 还有 <div>标签</div>';
+    expect(stripInjectedTags(s)).toBe(s);
+  });
+
+  it('[rf:短号] 只在 stripRefTag 时删（静态通道要靠它查台账）', () => {
+    expect(stripInjectedTags('看这个[rf:a1b2]')).toBe('看这个[rf:a1b2]');
+    expect(stripInjectedTags('看这个[rf:a1b2]', { stripRefTag: true })).toBe('看这个');
+  });
+
+  it('partialTail：流式途中的半个块从开标签起全丢', () => {
+    expect(stripInjectedTags('正文<thinking>还没想完', { partialTail: true })).toBe('正文');
+    // 不开 partialTail 时只吃标记，残留内容留着（静态全量不该这么用）
+    expect(stripInjectedTags('正文<thinking>还没想完')).toBe('正文还没想完');
+  });
+
+  it('空输入不崩', () => {
+    expect(stripInjectedTags('')).toBe('');
+    expect(stripInjectedTags(null as unknown as string)).toBe('');
+  });
+});
+
+describe('stripOutboundArtifacts — 注入标签默认清', () => {
+  it('默认就清（不认识这个键时也清）', () => {
+    expect(stripOutboundArtifacts('<thinking>x</thinking>啊呜', undefined)).toBe('啊呜');
+  });
+
+  it('配 stripInjectedTags=false 才留', () => {
+    const s = '<thinking>x</thinking>啊呜';
+    expect(stripOutboundArtifacts(s, { stripInjectedTags: false })).toBe(s);
   });
 });
 

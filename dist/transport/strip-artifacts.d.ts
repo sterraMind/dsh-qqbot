@@ -21,9 +21,20 @@
  *
  * 时间头**必须含 `HH:MM` 才删**：`[2026-11-19 更新版已发]` 这种正常引用不能误伤。
  */
+/**
+ * 清掉注入/推理标签。
+ * @param opts.stripRefTag 连 [rf:xxx] 一起删（流式通道用；静态通道不要传，否则引用查表失效）
+ * @param opts.partialTail 文本可能只是半截（流式）→ 未闭合的块从开标签起全部丢掉
+ */
+export declare function stripInjectedTags(text: string, opts?: {
+    stripRefTag?: boolean;
+    partialTail?: boolean;
+}): string;
 export interface StripArtifactsConfig {
     stripTimeHead?: boolean;
     stripFacePlaceholder?: boolean;
+    /** 注入/推理标签（默认**清**，配 false 才留）：不是排版而是上下文渲染残留 */
+    stripInjectedTags?: boolean;
 }
 /**
  * 清洗一段将要发出去的正文。

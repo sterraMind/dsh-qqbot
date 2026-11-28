@@ -125,6 +125,13 @@ export interface SessionRecord {
    * 只要本回合开始后群里有人说过话，`webTurnSilent` 就不静默。
    */
   turnStartAt?: number;
+  /**
+   * 回合起点的**引用目标快照**（2026-11-28）。
+   * 入站唤醒时记下这一条入站消息的 replyTarget，正文出站优先引它 ——
+   * 回合内群友再发言会刷新 replyTarget，不存快照的话引用会跑到最新那句上。
+   * 超过 ADAPTIVE_RECENT_MS（QQ 被动回复 5 分钟窗口）自动作废；turn/end 清空。
+   */
+  replyTargetSnapshot?: { scope: ChatScope; targetId: string; msgId: string; at: number };
 }
 
 /** 会话状态信息（/status 用） */

@@ -1119,6 +1119,16 @@ export async function handleInbound(
   record.turnOrigin = 'qq';
   record.interjectLifted = false;
   record.turnStartAt = Date.now();
+  // ★ 2026-11-28：**引用目标快照** —— 本回合所有正文出站都引这一条入站消息，
+  //   不被回合内后续入站消息刷新掉的 replyTarget 覆盖（否则引用会跑到最后一句上）。
+  //   为什么不动 debounce 里的 replyTarget 刷新：那里刷新是为了让 send_media 这类
+  //   通道工具拿到最新的可回复 msgId（2026-11-02 的问题），正文出站改读快照即可，两边互不影响。
+  try {
+    const rt = record.replyTarget;
+    if (rt?.msgId) {
+      record.replyTargetSnapshot = { scope: rt.scope, targetId: rt.targetId, msgId: rt.msgId, at: Date.now() };
+    }
+  } catch { /* 快照失败不影响入站 */ }
 
   // ── 图片聚合注入（issue #40, 2026-11-06）──
   //   只在这里做：① 已经过了价值评分/各条早退分支（这条**确实要唤醒**），

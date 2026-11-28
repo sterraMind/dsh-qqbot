@@ -232,6 +232,14 @@ class OutboundRouter {
   /** 详细主动: 单条工具提示最多列几个工具(其余折叠成"等 N 个") */
   private static readonly TOOL_NOTICE_MAX = 8;
   /**
+   * 单正文模式（2026-11-28）：sessionKey → 本步暂存的正文。
+   *   宿主每个 step 结束都派发一次 assistant/message，旧实现每次直接发一条 ⇒
+   *   「我先查一下 → 查到了 → 结论」在群里变成三条消息。现在正文先暂存，见 holdTurnText()。
+   */
+  private readonly turnTextHold = new Map<string, { record: SessionRecord; text: string; timer: ReturnType<typeof setTimeout> }>();
+  /** 单正文模式：暂存之后等这么久仍没有工具调用/下一步，就认为这块是本回合正文(ms) */
+  public static readonly TURN_TEXT_HOLD_MS = 1500;
+  /**
    * 本回合工具调用参数里的**中文内心话**（sessionKey → 文本数组）。
    *
    * 2026-09-14 主人口径："**工具里的判断也是思考里的判断，没有给群友看到的都算是内心活动**"。
@@ -295,7 +303,7 @@ class OutboundRouter {
    *  被动回复(有引用感); 超出/无近期入站(定时推送等) → 自动去 msg_id 转主动(防 QQ 吞/引用失效)。
    *  新入站消息(msg_id 变化)自动重置被动配额。 */
   private resolveTarget(record: SessionRecord): ReplyTarget {
-    const rt = record.replyTarget;
+    const rt = this.effectiveReplyTarget(record);
     const mode = this.config.outboundMode || 'adaptive';
     if (mode === 'passive') return rt;
     if (!rt.msgId) return { scope: rt.scope, targetId: rt.targetId };
@@ -315,6 +323,23 @@ class OutboundRouter {
     }
     // 已连续被动 5 条 → 本条起转主动(去掉 msg_id, 不再被 QQ 回复上限吞)
     return { scope: rt.scope, targetId: rt.targetId };
+  }
+
+  /**
+   * 正文出站用的引用目标（2026-11-28：引用挂到**回合起点**那条入站消息）。
+   *   · 回合进行中 record.replyTarget 会被每条新入站消息刷新（见 gateway/debounce.ts 的刷新段），
+   *     一刷新引用就跑到最后一句上，用户看到的是引用了自己刚补的那句。
+   *   · 所以回合起点由 inbound 存一份 replyTargetSnapshot，这里优先读它。
+   *   · 快照超过 ADAPTIVE_RECENT_MS（QQ 被动回复 5 分钟窗口）就作废，退回当前 replyTarget，
+   *     否则会拿平台已经不认的 msgId 去被动回复（被拒后转主动，引用掉了还多花主动额度）。
+   *   · 非回合出站（定时推送、面板任务）没有快照，行为与旧版一致。
+   */
+  private effectiveReplyTarget(record: SessionRecord): ReplyTarget {
+    const live = record.replyTarget;
+    const snap = record.replyTargetSnapshot;
+    if (!snap || !snap.msgId) return live;
+    if (Date.now() - (snap.at || 0) > ADAPTIVE_RECENT_MS) return live;
+    return { scope: snap.scope, targetId: snap.targetId, msgId: snap.msgId };
   }
 
   /** 主动目标(去 msg_id 独立发送): 回合主回复正文块>5 时的收尾块用 */
@@ -668,9 +693,56 @@ class OutboundRouter {
     const fullText = textParts.join('\n');
     if (!fullText.trim()) return;
 
-    this.noteGenerated(record.sessionKey, record.replyTarget.msgId ?? '', fullText);
-    void this.trackSend(record, this.send(record, fullText, 'sendMarkdown', 'assistant/message'));
     this.buffers.delete(sessionId);
+    this.holdTurnText(record, fullText);
+  }
+
+  /**
+   * 单正文模式（2026-11-28：一个回合只发一条正文）。
+   *
+   * 做法：正文先不发，暂存 TURN_TEXT_HOLD_MS：
+   *   · 等到了工具调用 / 又来了一步正文 ⇒ 这块是过程叙述，丢弃（只留 debug 日志）；
+   *   · 一直没等到 ⇒ 这块就是这句回复的正文，发出去；
+   *   · turn/end 兜底把还在暂存的那块发出去，保证最后一块一定不丢。
+   * 工具提示（detail 模式的 🔧 聚合行、工具结果）走别的通道，不受影响。
+   * 关闭方式：配置 turnSingleBody=false（缺省按开启处理）。
+   */
+  private holdTurnText(record: SessionRecord, text: string): void {
+    const key = record.sessionKey;
+    if (this.config.turnSingleBody === false) {
+      this.noteGenerated(key, record.replyTarget.msgId ?? '', text);
+      void this.trackSend(record, this.send(record, text, 'sendMarkdown', 'assistant/message'));
+      return;
+    }
+    this.dropHeldTurnText(key, '又来了一步正文');
+    const hold = { record, text, timer: null as unknown as ReturnType<typeof setTimeout> };
+    hold.timer = setTimeout(() => { this.flushHeldTurnText(key); }, OutboundRouter.TURN_TEXT_HOLD_MS);
+    try { hold.timer.unref?.(); } catch { /* 非 Node 定时器忽略 */ }
+    this.turnTextHold.set(key, hold);
+  }
+
+  /** 丢掉暂存的正文（判定为过程叙述时用） */
+  private dropHeldTurnText(key: string, why: string): number {
+    const hold = this.turnTextHold.get(key);
+    if (hold === undefined) return 0;
+    this.turnTextHold.delete(key);
+    clearTimeout(hold.timer);
+    this.logger.debug(`im-qqbot: 单正文模式丢弃过程性正文 chars=${hold.text.length}（${why}）`);
+    return hold.text.length;
+  }
+
+  /** 把暂存的正文真正发出去（定时器到点 / 回合结束） */
+  private flushHeldTurnText(key: string): void {
+    const hold = this.turnTextHold.get(key);
+    if (hold === undefined) return;
+    this.turnTextHold.delete(key);
+    clearTimeout(hold.timer);
+    if (this.gateSilenced.has(key)) {
+      this.logger.debug(`im-qqbot: 单正文模式闸门静默 → 暂存正文不发 chars=${hold.text.length}`);
+      return;
+    }
+    this.noteGenerated(key, hold.record.replyTarget.msgId ?? '', hold.text);
+    void this.trackSend(hold.record, this.send(hold.record, hold.text, 'sendMarkdown', 'assistant/message'));
   }
 
   /** 详细主动(detail, 2026-09-11 主人加): 发送行为与 adaptive 完全一致, 额外推送工具调用/结果 */
@@ -713,6 +785,8 @@ class OutboundRouter {
   /** 工具调用：默认仅记录(避免刷屏, 等结果)；详细主动(detail)下额外推一条轻量提示 */
   private onToolCall(record: SessionRecord, event: ToolCallEvent): void {
     this.toolCalls.set(event.callId, { name: event.name, args: event.arguments });
+    // 单正文模式（2026-11-28）：后面还有工具调用 ⇒ 刚才那块正文是过程叙述，丢掉
+    this.dropHeldTurnText(record.sessionKey, '后面还有工具调用');
     // 2026-09-14: 工具参数里的中文也算"内心活动"（主人口径），攒着等 assistant/message 一起判
     try {
       const inner = extractInnerText(event.arguments);
@@ -783,6 +857,9 @@ class OutboundRouter {
     const silenced = this.gateSilenced.has(_record.sessionKey);
     // 详细主动: 回合结束前把聚合中的工具调用提示发出去 —— 但静默回合不发
     if (!silenced) this.flushToolNotices(_record.sessionKey);
+    // 单正文模式（2026-11-28）：回合结束兜底 —— 还在暂存的正文这时候必须发出去；静默回合直接丢
+    if (!silenced) this.flushHeldTurnText(_record.sessionKey);
+    else this.dropHeldTurnText(_record.sessionKey, '闸门静默回合');
     // 兜底: 回合结束清掉未消费的"工具内心话"（正常在 assistant/message 就用掉了）
     this.innerToolText.delete(_record.sessionKey);
     const buffer = this.buffers.get(sessionId);
@@ -831,6 +908,8 @@ class OutboundRouter {
     //   下一回合重新判定（web 回合继续静默，QQ 入站回合由 handleInbound 重新置 'qq'）。
     _record.turnOrigin = undefined;
     _record.interjectLifted = false;
+    // 2026-11-28：回合结束清掉引用目标快照，非回合出站回到 replyTarget 的原有行为
+    _record.replyTargetSnapshot = undefined;
     this.logger.debug(`im-qqbot: turn/end sessionId=${sessionId}${silenced ? ' (闸门静默回合)' : ''}`);
   }
 

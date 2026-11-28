@@ -289,6 +289,17 @@ export interface GroupAdminConfig {
 export interface EditableConfig {
     /** 插件数据根目录(可选; 缺省=cwd): 表情包/.qqbot/.qqbot-extensions 统一挂其下, 与工作区其他文件分离 */
     dataRoot?: string;
+    /**
+     * 一个回合只发一条正文（2026-11-28，默认 true）。
+     * 宿主每个 step 结束都会派发一次 assistant/message；旧行为每次都直接发一条 ⇒
+     * 「我先查一下 → 查到了 → 结论」在群里变成三条消息。配 false 回到旧行为。
+     */
+    turnSingleBody?: boolean;
+    /**
+     * 出站洗掉注入/推理标签（2026-11-28，默认清；配 false 才留）。
+     * 模型会把上下文里的 `<system-reminder>` / `<thinking>` 块照抄进正文。
+     */
+    stripInjectedTags?: boolean;
     behavior: BehaviorConfig;
     groupAdmin: GroupAdminConfig;
     sticker: {
@@ -549,6 +560,20 @@ export interface ImQQBotConfig {
     sticker: StickerConfig;
     /** 条件注入规则 */
     injectRules: InjectRuleConfig[];
+    /**
+     * 一个回合只发一条正文（2026-11-28，默认 true）。
+     *
+     * 宿主每个 step 结束都会派发一次 assistant/message；旧行为每次都直接发一条 ⇒
+     * 「我先查一下 → 查到了 → 结论」在群里变成三条消息。开=过程叙述不发、只发最后一块
+     * （turn/end 兜底，保证最后一块不丢）；配 false 回到旧行为。
+     */
+    turnSingleBody?: boolean;
+    /**
+     * 出站洗掉注入/推理标签（2026-11-28，默认 **清**，配 false 才留）。
+     * 模型会把上下文里的 `<system-reminder>` / `<thinking>` 块照抄进正文。
+     * 静态通道不传 stripRefTag（[rf:短号] 要靠它查引用台账）。
+     */
+    stripInjectedTags?: boolean;
     /** 图片消息是否自动追加「看图」内置提示(默认 true)。关掉=不再注入「请把 URL 传给识图工具」那条
      *  —— 模型自己就能读图时可以关它。 */
     imageHint?: boolean;

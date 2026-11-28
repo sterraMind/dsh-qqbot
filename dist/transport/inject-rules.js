@@ -14,7 +14,10 @@ const LEGACY_IMAGE_RULE = {
     },
     // ⚠️ 2026-09-13 改文案: 图片给的是**本地路径**(下载没成功时才回退成 QQ 链接) ——
     //    所以别说死"URL"或"路径", 统一说"地址(本地路径或链接)", 两种都能覆盖。
-    prompt: '上方消息里的图片会给出地址（本地文件路径；下载失败时是 QQ 链接），请直接把它交给桥接视觉工具（modlens_read_image / analyze_image）看图并描述内容，不要只复述地址。',
+    // ⚠️ 2026-11-28 修：原文案指的 `modlens_read_image / analyze_image` **两个工具都不存在**，
+    //    模型照着找工具、找不到就整轮答不出图（实测：一个回合 9 步全在找不存在的视觉工具）。
+    //    宿主内置的读图工具叫 `read_image`（dsh-tool-fs 注册，要求模型声明图像输入）。
+    prompt: '上方消息里的图片会给出地址（本地文件路径；下载失败时是 QQ 链接），请直接用读图工具 read_image 打开这个地址看图并描述内容，不要只复述地址。',
 };
 /** 消息是否含附件图片。
  *  ⚠️ 2026-09-10 根因修复（主人实测：自定义小提醒配了「消息里带图片」却**永不触发**）：
@@ -72,7 +75,12 @@ function matchRule(rule, text, msg, logger) {
  * 规则数组里没有任何 enabled 的 hasImage 规则时, 自动追加内置读图兜底(默认行为与旧版一致)。
  */
 export function applyInjectRules(body, msg, rules, logger, imageHintAuto = true) {
-    const text = (msg.content ?? '') || '';
+    // ⚠️ 2026-11-28 修（只引用别人的图时读图提示永不触发）：
+    //   引用块（`📷 被引用的图片: <路径>`）只存在于**组装好的 agentBody** 里，不在 msg.content 里，
+    //   而这里原来只拿 msg.content 做条件匹配 ⇒ "自己没发图、只引用了别人的图"的消息
+    //   任何按正文匹配的规则（包括用户自配的 `contentRegex: "📷 被引用的图片"`）都不可能命中。
+    //   改成 content + body 一起匹配；body 是调用方即将发出去的同一条消息，不会引入额外内容。
+    const text = [msg.content ?? '', body].filter(Boolean).join('\n');
     const enabled = (rules ?? []).filter(r => r.enabled);
     const hasUserImageRule = enabled.some(r => r.conditions.hasImage);
     const active = hasUserImageRule || !imageHintAuto ? enabled : [...enabled, LEGACY_IMAGE_RULE];
