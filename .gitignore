@@ -27,5 +27,4 @@ docs/research/**/verify/before/
 # 本地工具/索引产物（gitnexus、serena），不入库
 .claude/
 .serena/
-AGENTS.md
 CLAUDE.md

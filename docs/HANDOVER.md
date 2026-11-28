@@ -36,7 +36,7 @@
 三个必须记住的环境结论：
 
 1. **`cordis.patch.yml` 里的 `cwd` 不是运行值。** 该文件里实例 1 写的是 `...\dsh-qqbot`、实例 2 写的是另一个旧目录；真正生效的是上表两个 JSON 里的 `cwd`。判运行值只看 JSON，或直接看哪个 `dshqqbot` 目录在写（活跃的两份最后写入时间是 2026-11-28 23:50 量级）。
-2. **`{DSH_HOME}\settings.yaml` 当前没有 `agent-default-model` 键**（该文件 2129 行，顶层只有 `llm-pi-ai`），所以模型链里「settings.yaml 这层」取不到值；再叠加 `settings-reader.ts` 拼路径的老写法，这一层实际是空的。见 [PROJECT-MEMORY.md](PROJECT-MEMORY.md) 第 2 组。
+2. **`{DSH_HOME}\settings.yaml` 当前没有 `agent-default-model` 键**（该文件 2129 行，顶层只有 `llm-pi-ai`），所以模型链里「settings.yaml 这层」取不到值；再叠加 `settings-reader.ts` 拼路径的老写法，这一层实际是空的。见 [PROJECT-MEMORY.md](../MEMORY.md) 第 2 组。
 3. **用户家目录下的旧路径 `~/.dsh`（即 `%USERPROFILE%\.dsh`）已经不存在**。凡文档或代码里写 `~/.dsh` 的地方都要先确认是不是死路径。
 
 ---
@@ -118,7 +118,7 @@ dsh plugin --profile desktop add <tgz>
 | 9 | 群里突然连发好几条，或者带引用的回复挂错了消息 | 出站按每个 step 发一次；引用目标被后一条入群消息改写 | 出站侧有 `holdTurnText()`（单正文）与 `replyTargetSnapshot`（回合起点快照）；开关是 `turnSingleBody`（默认开，`src/config.ts:828`） |
 | 10 | 群里出现 `<system-reminder>`、`<thinking>` 这类标签原文 | 流式通道直接推原文，或清洗开关被关 | `stripInjectedTags` 默认开（`src/config.ts:829`）；流式在 `streaming-writer.ts` 两处调用（147、165 行） |
 | 11 | 磁盘莫名被日志吃掉 | 诊断文件会持续增长（`debounce-dbg.log` 曾到 3.8MB）、诊断日志堆放（§22） | 按 §22 清理；热路径日志一律 `logger.debug`，诊断用 `DSH_QQBOT_DEBUG=1` |
-| 12 | 引用别人的图片，机器人说看不到 / 反复找不存在的视觉工具 | ①注入规则过去只匹配 `msg.content`，而引用块只在 agent body 里；②内置提示文案里点名的 `modlens_read_image` / `analyze_image` 两个工具都不存在，宿主真名是 `read_image`；③鲸鱼人格示例的 preset 没挂 `dsh-tool-fs` | 见 [PROJECT-MEMORY.md](PROJECT-MEMORY.md) 第 4 组，依据在 `docs/research/qqbot-ai-tone/quote-image/` |
+| 12 | 引用别人的图片，机器人说看不到 / 反复找不存在的视觉工具 | ①注入规则过去只匹配 `msg.content`，而引用块只在 agent body 里；②内置提示文案里点名的 `modlens_read_image` / `analyze_image` 两个工具都不存在，宿主真名是 `read_image`；③鲸鱼人格示例的 preset 没挂 `dsh-tool-fs` | 见 [PROJECT-MEMORY.md](../MEMORY.md) 第 4 组，依据在 `docs/research/qqbot-ai-tone/quote-image/` |
 
 ---
 
@@ -137,7 +137,7 @@ dsh plugin --profile desktop add <tgz>
 
 ## 7. 硬约束（违了就别提 PR）
 
-1. **不许删旧会话目录**。历史上误删过一次，不可恢复；之后按规矩一律不删（见 [PROJECT-MEMORY.md](PROJECT-MEMORY.md) 第 6 组）。清理类操作先请示，删除走回收站（本机用 send2trash）。
+1. **不许删旧会话目录**。历史上误删过一次，不可恢复；之后按规矩一律不删（见 [PROJECT-MEMORY.md](../MEMORY.md) 第 6 组）。清理类操作先请示，删除走回收站（本机用 send2trash）。
 2. **改运行时 / dist 等于改生产环境**。一律走 `src/` → `pnpm build` → tarball → 停宿主 → 安装这条链。
 3. **隐私红线（§3，231-236 行）**：仓库里不许出现真实人格昵称（不举例，避免二次扩散）、QQ 号、群号、本机带用户名的绝对路径、`.rar/.bak/.log`、任何真实凭据。发布前用脚本递归扫描，零残留才可以发。
    - 本文件的写法：实例只写「GPT 人格实例」「鲸鱼人格实例」，appId 只留后四位。
@@ -158,8 +158,8 @@ dsh plugin --profile desktop add <tgz>
 | 多实例隔离的完整结论、每个实例一份状态的审查方法 | [§26](MAINTAINER-NOTES.md) |
 | 工具注册与可见性、条件可见性 | [§24](MAINTAINER-NOTES.md)、[§35](MAINTAINER-NOTES.md) |
 | 数据根（dataRoot）推导、为什么必须只有一个真源 | [§16](MAINTAINER-NOTES.md)、[§13.1-§13.2](MAINTAINER-NOTES.md) |
-| 架构与消息链路的成文说明 | [PROJECT.md](PROJECT.md) |
-| 事实与依据，写代码前当资料库用 | [PROJECT-MEMORY.md](PROJECT-MEMORY.md) |
+| 架构与消息链路的成文说明 | [PROJECT.md](../AGENTS.md) |
+| 事实与依据，写代码前当资料库用 | [PROJECT-MEMORY.md](../MEMORY.md) |
 | 扩展点契约（命令、工具、卡片、出站扩展） | [extension-contract.md](extension-contract.md)（1089 行）、[botplay-contract.md](botplay-contract.md)、[host-services.md](host-services.md)、[dsh-injection-guide.md](dsh-injection-guide.md) |
 | 面向用户的功能说明 | [USER-GUIDE.md](USER-GUIDE.md)（1626 行）、[../README.md](../README.md) |
 | AI 腔调相关的调研与改法（语料、归因、人格草稿、验收、引用图） | [research/README.md](research/README.md) |
