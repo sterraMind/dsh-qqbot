@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { SessionManager } from '../session/index.js';
 import { skipSilentAppend } from '../session/surface-guard.js';
+import { markTurnActive } from '../session/turn-activity.js';
 import type { ImQQBotConfig } from '../config.js';
 import type { ChatScope, Logger, RawAttachment, ReplyTarget } from '../types.js';
 import { c2cNameOf } from '../features/c2c-name.js';
@@ -1083,8 +1084,9 @@ export async function handleInbound(
     // 无 append 能力 → 兜底照常 followup(保证消息不丢, 但会唤醒; 罕见路径)
     record.lastInboundAt = Date.now();
     // ★ issue #90：先记下进来时回合是否已在跑 —— 必须在下面置 true 之前，置完就判断不出来了
-    const wasTurnActiveNothink = record.turnActive === true;
-    record.turnActive = true;
+    // ★ 2026-11-29：卡死的回合标记不能当"正在跑"，否则这条也会被 inject 走、永远不唤醒。
+    const wasTurnActiveNothink = record.turnActive === true && manager.healStuckTurn(record, 'inbound-nothink') !== true;
+    markTurnActive(record);
     // ★ issue #90：回合进行中 → inject 插进当前回合，不 followup。
     //   理由：followup 进 next-turn 队列，而宿主 `claim()` 对 next-turn **每次只取 1 条**
     //   （next-step 才是全取）⇒ 同回合堆多条会被静默挤掉。inject 走的正是 next-step。
@@ -1109,9 +1111,11 @@ export async function handleInbound(
 
   record.lastInboundAt = Date.now();
   // ★ issue #90：先记下进来时回合是否已在跑（必须在下面置 true 之前）。
-  const wasTurnActive = record.turnActive === true;
+  // ★ 2026-11-29（主人报「群聊 /new 之后提问不回复」）：turn/end 丢过一次的会话，turnActive 会永远为真，
+  //   这条消息就会走 inject 分支（不唤醒、不产生 turn/start）。所以先自愈卡死标记，再判 wasTurnActive。
+  const wasTurnActive = record.turnActive === true && manager.healStuckTurn(record, 'inbound') !== true;
   // 置回合活跃(消息聚合, 2026-09-07): followup 发出即算回合开始, debounce 见忙攒消息; turn/end 由 outbound 复位
-  record.turnActive = true;
+  markTurnActive(record);
   // ★ 2026-11-05：标记**本回合由 QQ 入站触发**（配合设置项 `webTurnSilent`：
   //   只有 `turnOrigin==='qq'` 的回合正文块才发 QQ；web/桌面界面发起的回合没有这一步 → 静默）。
   //   定时任务/面板任务那种伪造入站也走这里 ⇒ 它们照常发 QQ（不是"web 回合"）。

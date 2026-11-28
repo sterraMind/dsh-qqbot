@@ -37,6 +37,7 @@ import { SettingsReader } from '../model/settings-reader.js';
 import { ModelResolver } from '../model/model-resolver.js';
 import { DEFAULT_REASONING_EFFORT } from '../model/types.js';
 import { IdleEvictor } from './idle-evictor.js';
+import { resetTurnState, isTurnStale } from './turn-activity.js';
 import { markTurnAborted } from '../gateway/debounce.js';
 import { apply as mountChannelTools, readContextPending, clearContextPending, syncChannelScopedTools, ensureExtToolsGlobal, applyExtToolVisibility, instanceTagOfManager, setCtxEnv } from '../channel-tools.js';
 import { createGroupAdmin } from '../api/group-admin.js';
@@ -95,6 +96,42 @@ export class SessionManager {
     lastSetupCtx;
     /** 群守则热更新: 每次 system prompt 渲染现读 settings.yaml(SettingsReader fresh 模式) */
     liveSettingsReader;
+    /**
+     * 会话换代（/new、切模型 fork）的订阅者（2026-11-29 加）。
+     * 出站路由器靠它把**旧 sessionId** 名下的缓冲与流清掉 —— 换代后旧档的 turn/end
+     * 到 route() 已经找不到记录（被整条丢弃），不在这里清就只能等重启。
+     */
+    sessionReplacedListeners = [];
+    /** 订阅会话换代事件；返回取消订阅函数（幂等） */
+    onSessionReplaced(cb) {
+        this.sessionReplacedListeners.push(cb);
+        return () => {
+            const i = this.sessionReplacedListeners.indexOf(cb);
+            if (i >= 0)
+                this.sessionReplacedListeners.splice(i, 1);
+        };
+    }
+    /**
+     * 回合标记自愈（2026-11-29）。
+     *
+     * `record.turnActive` 只在 `turn/end` 复位。只要那条事件丢了（回合崩在宿主侧、
+     * 换代把 sessionId 换掉、宿主进程重启……），标记就永远是真：之后每条入站都被当
+     * 插话塞进 next-step、永不唤醒 —— 会话看起来还在，却一个字都不回。
+     *
+     * 这里按「标记置真后多久没有任何出站进展」判定：超过 `TURN_STALE_MS`（默认 5 分钟）
+     * 就地复位，让调用方按空闲处理（下一条消息走 followup 唤醒，重新产生 turn/start）。
+     *
+     * @returns true = 本次确实判定为卡死并已复位（调用方应把该会话当空闲对待）
+     */
+    healStuckTurn(record, why) {
+        if (!isTurnStale(record))
+            return false;
+        const idleMs = Date.now() - (record.turnActiveAt ?? 0);
+        resetTurnState(record);
+        this.logger.warn(`[turn-heal] 回合标记疑似卡死(${why}，已 ${Math.round(idleMs / 1000)}s 无出站进展) → 强制复位 ` +
+            `key=${record.sessionKey}；后续消息按新回合唤醒`);
+        return true;
+    }
     /** 注入 QQ 通道发送能力(供通道工具)；bootstrap 调用 */
     /**
      * 取本实例的**真发送器**（bootstrap 里那个 QQBotSender：sendMedia / sendTuwenCard /
@@ -339,7 +376,16 @@ export class SessionManager {
         //   表现就是"所有会话都换成了某一个会话的模型"。改成优先读实际生效模型(getEffectiveModel)。
         const route = this.getEffectiveModel(scope, peerId)
             ?? this.modelResolver.getEffectiveRoute(key, record.sessionId);
-        await this.forkCurrentSession(key, record, route, inherit);
+        // ★ 2026-11-29：fork 里 any 一步抛错不能直接冒到命令层（/new 原来没有 try/catch，
+        //   异常一路冒到中间件 catch、再被静默吞掉 → 用户看不到任何回执）。这里收敛成人话。
+        try {
+            await this.forkCurrentSession(key, record, route, inherit);
+        }
+        catch (err) {
+            this.lastCreateError = err instanceof Error ? err.message : String(err);
+            this.logger.warn(`startNewSession(fork) failed: key=${key} err=${this.lastCreateError}`);
+            return 'failed';
+        }
         // 顺手记进 override（绑到 fork 后的新 sessionId）—— 不然下次 fork / 重启还会掉回默认
         if (route) {
             try {
@@ -522,11 +568,33 @@ export class SessionManager {
         record.handle = created;
         record.agentPreset = composed.agentPreset;
         record.lastActivity = Date.now();
+        // ★★ 2026-11-29（主人报「群聊 /new 之后提问不回复，dsh 没有开新会话」）：
+        //   换代必须把「回合内」状态整组清掉。原来只换 sessionId/agent/handle，
+        //   旧档的 turnActive=true 被新档继承 → 之后每条入站都被当插话 inject、永不唤醒
+        //   （新档实测 turn/start 恒为 0），而旧档的 turn/end 到达时 findBySessionId 已查不到
+        //   记录、被整条丢弃 ⇒ turnActive 永远复位不了，只有重启插件才能恢复。
+        resetTurnState(record);
+        // 通知订阅者（出站路由器）：旧 sessionId 名下的缓冲/流就地清掉并关流。
+        // 放在 resetTurnState 之后 —— 订阅者读的是 record 的新状态。
+        for (const cb of [...this.sessionReplacedListeners]) {
+            try {
+                cb(preForkSessionId, record);
+            }
+            catch (err) {
+                this.logger.warn(`fork: 换代订阅回调失败(不影响新会话): ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
         // ★★ 2026-11-25：/bot-new 换 agent 也不经 claimed/pre-step ⇒ 补一次 scoped 注册。
         try {
             this.syncScopedToolsOnClaim(created.agent);
         }
         catch { /* ignore */ }
+        // ★ 2026-11-29：让旧档那个还卡着的回合停下来（此刻记录已换新档，旧档 turn/end 会被
+        //   route() 丢弃；旧档那条已打开的流由订阅者 dropSessionArtifacts 关掉）。
+        try {
+            oldHandle.agent.cancel({ kind: 'user' });
+        }
+        catch { /* 旧档可能已结束 */ }
         void oldHandle.dispose().catch(() => { });
         void attachSessionToWorkspaceWithRetry(this.ctx, this.config.cwd, childId, this.logger, {
             // 这个 childId 已经被下一次 fork/new 取代的话，别再挂、更别反归档（会撤销别人的自动归档）

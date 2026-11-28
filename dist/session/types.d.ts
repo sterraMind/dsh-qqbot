@@ -110,6 +110,15 @@ export interface SessionRecord {
     /** LLM 回合进行中标记: 出站事件(assistant/tool)期间=true, turn/end 复位 → debounce 见它忙就把新消息全攒着 */
     turnActive?: boolean;
     /**
+     * `turnActive` 最近一次被置真/刷新的时刻（epoch ms，2026-11-29 加）。
+     *
+     * 用途：turn/end 丢失时（最典型是回合没跑完就 /new，旧档 sessionId 被换掉、
+     * 旧档的 turn/end 查不到记录被丢弃），`turnActive` 会永远停在 true，之后每条消息
+     * 都被当插话塞进 next-step、永不唤醒 ⇒ 该会话彻底哑掉。有了这个时间戳，
+     * 入站与 debounce 就能判「标记已经卡了多久」，超时自愈（见 session/turn-activity.ts）。
+     */
+    turnActiveAt?: number;
+    /**
      * 本回合已插话几次（2026-10-09 加，用于**逐次缩短**插话提示省 token）：
      * 0/undefined = 还没插过 → 用完整提示；≥1 → 用更短的提示（语义已在上下文里）。
      * 回合结束（turn/end）时由 outbound 清零。

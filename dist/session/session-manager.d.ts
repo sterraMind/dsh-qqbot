@@ -19,6 +19,27 @@ export declare class SessionManager {
     private lastSetupCtx;
     /** 群守则热更新: 每次 system prompt 渲染现读 settings.yaml(SettingsReader fresh 模式) */
     private liveSettingsReader;
+    /**
+     * 会话换代（/new、切模型 fork）的订阅者（2026-11-29 加）。
+     * 出站路由器靠它把**旧 sessionId** 名下的缓冲与流清掉 —— 换代后旧档的 turn/end
+     * 到 route() 已经找不到记录（被整条丢弃），不在这里清就只能等重启。
+     */
+    private readonly sessionReplacedListeners;
+    /** 订阅会话换代事件；返回取消订阅函数（幂等） */
+    onSessionReplaced(cb: (oldSessionId: string, record: SessionRecord) => void): () => void;
+    /**
+     * 回合标记自愈（2026-11-29）。
+     *
+     * `record.turnActive` 只在 `turn/end` 复位。只要那条事件丢了（回合崩在宿主侧、
+     * 换代把 sessionId 换掉、宿主进程重启……），标记就永远是真：之后每条入站都被当
+     * 插话塞进 next-step、永不唤醒 —— 会话看起来还在，却一个字都不回。
+     *
+     * 这里按「标记置真后多久没有任何出站进展」判定：超过 `TURN_STALE_MS`（默认 5 分钟）
+     * 就地复位，让调用方按空闲处理（下一条消息走 followup 唤醒，重新产生 turn/start）。
+     *
+     * @returns true = 本次确实判定为卡死并已复位（调用方应把该会话当空闲对待）
+     */
+    healStuckTurn(record: SessionRecord, why: string): boolean;
     /** 注入 QQ 通道发送能力(供通道工具)；bootstrap 调用 */
     /**
      * 取本实例的**真发送器**（bootstrap 里那个 QQBotSender：sendMedia / sendTuwenCard /
