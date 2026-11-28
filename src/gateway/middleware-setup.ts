@@ -448,12 +448,42 @@ export async function setupMiddlewares(
   //    基础命令 + 用户扩展命令(P4.1)已在上方合并为 cmdList/cmdMap(同时供历史缓冲跳过命令);
   //    群聊放开"必须 @bot"限制(SDK 硬性要求 @ 才触发, 导致直发 /cmd 变文本):
   //    前置解析已知命令(除 stop/bot-stop——保留给下方 concurrencyGuard 的 urgent 打断链路)。类型宽松以适配 SDK ctx。
+  // ★ 2026-11-29（主人报「群聊 /new 之后提问不回复」）：命令回执原来只有一次 `ctx.bot.sendText(ctx.replyTarget)`，
+  //   既没有 try/catch 也没有兜底 —— ctx.replyTarget 为空或被动回复被拒时，回执静默蒸发，用户只觉得"发了没人理"。
+  //   这里改成：带 msg_id 被动回一次，失败再去掉 msg_id 走主动；每条失败都留 warn 日志。
+  const sendCmdText = async (ctx: any, text: string): Promise<boolean> => {
+    if (!text) return false;
+    const t = ctx.replyTarget as { scope?: string; targetId?: string; msgId?: string } | undefined;
+    const attempts: Array<{ scope?: string; targetId?: string; msgId?: string }> = [];
+    if (t && t.targetId) {
+      attempts.push(t);
+      if (t.msgId) attempts.push({ scope: t.scope, targetId: t.targetId });
+    } else {
+      const kind0 = String(ctx.message?.kind ?? '');
+      const scope = kind0 === 'group' || kind0 === 'gp' ? 'group' : 'c2c';
+      const targetId = String(ctx.message?.groupOpenid ?? ctx.message?.group_openid ?? ctx.message?.senderId ?? '');
+      if (targetId) attempts.push({ scope, targetId });
+    }
+    if (attempts.length === 0) {
+      logger.warn(`im-qqbot: 命令回执无法发送(缺 replyTarget): ${text.slice(0, 80)}`);
+      return false;
+    }
+    for (let i = 0; i < attempts.length; i += 1) {
+      try {
+        await ctx.bot?.sendText(attempts[i], text);
+        return true;
+      } catch (err) {
+        logger.warn(`im-qqbot: 命令回执发送失败(第 ${i + 1}/${attempts.length} 次): ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return false;
+  };
   const sendCmdResult = async (ctx: any, result: unknown): Promise<void> => {
     if (result === undefined || result === null) return;
-    if (typeof result === 'string') { if (result) await ctx.bot?.sendText(ctx.replyTarget, result); return; }
+    if (typeof result === 'string') { await sendCmdText(ctx, result); return; }
     if (typeof result === 'object') {
       const r = result as { kind?: string; content?: string };
-      if (r.kind === 'text' && r.content) await ctx.bot?.sendText(ctx.replyTarget, r.content);
+      if (r.kind === 'text' && r.content) await sendCmdText(ctx, r.content);
     }
   };
   bot.use(async (ctx: any, next: () => Promise<void>) => {
@@ -684,7 +714,8 @@ export async function setupMiddlewares(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       ctx.log?.error?.('[qqbot-cmd] handler "' + name + '" threw: ' + msg);
-      try { await ctx.bot?.sendText(ctx.replyTarget, '命令出错: ' + msg); } catch { /* ignore */ }
+      // ★ 2026-11-29：命令抛错时也要保证用户收到人话（原来是裸 sendText + 静默 catch）
+      await sendCmdText(ctx, '命令出错: ' + msg);
     }
     if (typeof ctx.stop === 'function') { ctx.stop('command:' + name); return; }
   });

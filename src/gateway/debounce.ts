@@ -30,6 +30,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type { ImQQBotConfig } from '../config.js';
 import { dataRootOf , stickerDirOf} from './data-root.js';
 import type { SessionManager } from '../session/index.js';
+import { clearTurnActive } from '../session/turn-activity.js';
 import type { Logger } from '../types.js';
 import { handleInbound, buildQuotePart } from '../transport/inbound.js';
 import { getHistoryStore, historyGroupKey, clearGroupHistory } from '../features/history-store.js';
@@ -520,6 +521,9 @@ export function debounceLayer(
         : String(f0.msg.senderId ?? '');
       if (recPeer) {
         const busyRec = manager.findByPeer(fKind === 'group' ? 'group' : 'c2c', recPeer);
+        // ★ 2026-11-29：先自愈卡死的回合标记（turn/end 丢失）—— 否则这批消息即使等满超时放行，
+        //   进了会话也会被 inbound 当插话 inject 走，用户那边一个字都收不到。
+        if (busyRec?.turnActive) manager.healStuckTurn(busyRec, 'debounce');
         if (busyRec?.turnActive) {
           // ★★ 插话模式(2026-10-07 主人定, 设置项 behavior.debounce.busySendMode) ——
           //   排队(默认/现状) vs 插话。插话 = 消息**照样先聚合**(静默秒数/条数上限都不变),
@@ -570,6 +574,11 @@ export function debounceLayer(
             `key=${key} n=${pre.length}（该会话的回合疑似卡死，消息不能一直堵着）`,
           );
           w.busySince = undefined; // 放行后复位，下一轮重新计时
+          // ★ 2026-11-29：既然按"卡死"放行，标记也一并清掉，让这批消息走 followup 唤醒
+          //   （只清标记、不动会话；下一轮 turn/end 或新回合会重新置位）
+          if (busyRec) {
+            try { clearTurnActive(busyRec); } catch { /* ignore */ }
+          }
           // 不 return —— 落到下面照常走冷却/派发链
         } else {
           w.busySince = undefined; // 回合已结束 → 复位计时

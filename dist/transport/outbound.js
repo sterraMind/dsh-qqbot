@@ -44,6 +44,7 @@ import { botAvatarMarkdown } from '../features/bot-avatar.js';
 import { stripOutboundArtifacts } from './strip-artifacts.js';
 import { replaceFacePlaceholders } from './face-placeholder.js';
 import { resolveTurnErrorMessage, resolveToolErrorMessage } from './turn-error.js';
+import { markTurnActive, clearTurnActive } from '../session/turn-activity.js';
 /**
  * 「正文被平台判违规」已经告知过 AI 的回合标记（2026-11-07 主人要的功能）。
  * 键＝SessionRecord 对象，值＝该回合的 turnStartAt；同一回合只提醒一次，免得连发刷屏。
@@ -245,6 +246,53 @@ class OutboundRouter {
         this.toolsRegistry = toolsRegistry;
         // present 声明的交付物投递器（2026-10-27）：宿主在 turn/end 前发 deliverables/presented
         this.deliverables = new DeliverablesDeliverer(bot, config, logger, (r) => this.resolveTarget(r));
+        // ★ 2026-11-29：会话换代（/new、换模型 fork）时旧 sessionId 的出站缓冲必须就地清掉。
+        //   换代后旧档的 turn/end 到达时 findBySessionId 已经查不到记录（见 route 的早退），
+        //   于是 onTurnEnd 永远不会替旧档关流；而 StreamingWriter 只在 finish/abort 里 complete，
+        //   流一直开着 → 该 peer 的发送被堵死（连 /new 的回执都发不出去）。
+        this.manager.onSessionReplaced?.((oldSessionId, record) => {
+            try {
+                this.dropSessionArtifacts(oldSessionId, '会话已换代');
+                // 同一条记录换了 agent，但 sessionKey 不变 —— 上一代遗留的闸门静默标记
+                // 会把新一代的正文也吞掉，必须一起清。
+                this.gateSilenced.delete(record.sessionKey);
+                this.turnAcc.delete(record.sessionKey);
+                this.innerToolText.delete(record.sessionKey);
+                this.deliveredFiles.delete(record.sessionKey);
+            }
+            catch (err) {
+                this.logger.warn(`im-qqbot: 换代清理旧出站缓冲失败(不影响新会话): ${err instanceof Error ? err.message : String(err)}`);
+            }
+        });
+    }
+    /**
+     * 丢弃某个 sessionId 名下的出站残留（2026-11-29）。
+     *
+     * 只会发生在「这个 sessionId 已经不再属于任何记录」时：normal turn/end 走 onTurnEnd，
+     * 不走这里。cancel() 内部会 abort 流式写入器（→ complete 掉那条已打开的流），
+     * 再把缓冲清空；暂存正文与静默标记一并清掉，避免把上一代的内容发到新一代。
+     */
+    dropSessionArtifacts(sessionId, reason) {
+        const buf = this.buffers.get(sessionId);
+        if (buf !== undefined) {
+            this.buffers.delete(sessionId);
+            try {
+                buf.cancel();
+            }
+            catch { /* 流已关时 abort 抛错无所谓 */ }
+        }
+        this.streamAttempt.delete(sessionId);
+        this.streamSawText.delete(sessionId);
+        for (const [key, hold] of this.turnTextHold) {
+            if (hold.record.sessionId === sessionId) {
+                try {
+                    clearTimeout(hold.timer);
+                }
+                catch { /* 已触发 */ }
+                this.turnTextHold.delete(key);
+            }
+        }
+        this.logger.info(`im-qqbot: 已丢弃旧会话出站残留 sessionId=${sessionId}（${reason}）`);
     }
     /** 出站目标(每次实际发送前逐条调用, [RECALL] 除外):
      *  passive → 一律带 msg_id 回复(其余行为不变; 唯一例外: 回合主回复正文块>5 时
@@ -496,7 +544,7 @@ class OutboundRouter {
         // LLM 回合进行中(turnActive=true): debounce 见忙就把该会话新消息全攒着;
         // turn/end 复位 false → 攒的消息才批量入站。assistant/tool 事件=回合活跃。
         if (event.type === 'turn/end') {
-            record.turnActive = false;
+            clearTurnActive(record);
             // 插话计数随回合结束清零（2026-10-09）→ 下一回合的第一次插话又用完整提示
             record.interjectSeq = 0;
             // 好感度结算：整个回合算**一次**（放在 silent/nothink 早退之前 —— "照常思考"也包括潜水）
@@ -520,7 +568,8 @@ class OutboundRouter {
         }
         else if (event.type === 'assistant/chunk' || event.type === 'assistant/message'
             || event.type === 'tool/call' || event.type === 'tool/result') {
-            record.turnActive = true;
+            // 顺手记活跃时刻：turn/end 万一丢了，入站/debounce 靠它判「卡了多久」自愈
+            markTurnActive(record);
         }
         // 完全不出站(silent)= 照常思考但所有回复不向 QQ 发(静默潜水; dock/web 仍可见思考流);
         // 完全不思考(nothink)= QQ 入站根本不唤醒 LLM(见 inbound), 这里防御性兜底同样吞。

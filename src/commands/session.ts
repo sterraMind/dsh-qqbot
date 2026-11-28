@@ -111,7 +111,17 @@ export function newPresetCommand({ manager, config, logger }: CommandDeps): Slas
       //   命令参数一律先剥掉 @ 标记再匹配。
       const args = stripMentions(String((cmdCtx.command?.raw ?? '').trim()));
       if (!args) {
-        const r = await manager.startNewSession(scope, peerId, false, undefined, { replyTarget: target, senderId: triggererId });
+        // ★ 2026-11-29（主人报「群聊 /new 之后提问不回复」）：无参分支原来既没有超时也没有
+        //   try/catch —— 宿主卡住就永远不返回，QQ 侧连回执都收不到（用户只看到自己发的话没人理）。
+        //   这里与 /bot-new 对齐：超时给人话、异常收敛成失败文案。
+        let r: 'forked' | 'rotated' | 'failed' | 'timeout';
+        try {
+          r = await forkWithTimeout(manager.startNewSession(scope, peerId, false, undefined, { replyTarget: target, senderId: triggererId }));
+        } catch (err) {
+          logger?.warn(`/new 开新会话抛错: ${err instanceof Error ? err.message : String(err)}`);
+          return '开新会话失败: ' + (err instanceof Error ? err.message : String(err));
+        }
+        if (r === 'timeout') return '开新会话超时（宿主可能卡住），请稍后再试或先随便聊一句再 /new';
         if (r === 'forked') return '已开启新会话 ✓(使用当前默认人格)';
         if (r === 'rotated') return '已开启新会话 ✓(原会话档无法加载或不存在, 已直接另起新档)';
         return '开新会话失败: ' + (manager.lastCreateError || '请稍后再试');
@@ -135,7 +145,14 @@ export function newPresetCommand({ manager, config, logger }: CommandDeps): Slas
         }
         return lines.join('\n');
       }
-      const r = await manager.startNewSession(scope, peerId, false, hit.id, { replyTarget: target, senderId: triggererId });
+      let r: 'forked' | 'rotated' | 'failed' | 'timeout';
+      try {
+        r = await forkWithTimeout(manager.startNewSession(scope, peerId, false, hit.id, { replyTarget: target, senderId: triggererId }));
+      } catch (err) {
+        logger?.warn(`/new <preset> 开新会话抛错: ${err instanceof Error ? err.message : String(err)}`);
+        return '开新会话失败: ' + (err instanceof Error ? err.message : String(err));
+      }
+      if (r === 'timeout') return '开新会话超时（宿主可能卡住），请稍后再试或先随便聊一句再 /new';
       if (r === 'forked') return `✅ 已用人格「${hit.id}」开启新会话(旧会话存档可回看)`;
       if (r === 'rotated') return `✅ 已用人格「${hit.id}」另起新档(原会话档无法加载或不存在)`;
       return '开新会话失败: ' + (manager.lastCreateError || '请稍后再试(可先聊一句再试 /new)');
