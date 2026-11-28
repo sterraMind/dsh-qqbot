@@ -118,7 +118,8 @@ dsh plugin --profile desktop add <tgz>
 | 9 | 群里突然连发好几条，或者带引用的回复挂错了消息 | 出站按每个 step 发一次；引用目标被后一条入群消息改写 | 出站侧有 `holdTurnText()`（单正文）与 `replyTargetSnapshot`（回合起点快照）；开关是 `turnSingleBody`（默认开，`src/config.ts:828`） |
 | 10 | 群里出现 `<system-reminder>`、`<thinking>` 这类标签原文 | 流式通道直接推原文，或清洗开关被关 | `stripInjectedTags` 默认开（`src/config.ts:829`）；流式在 `streaming-writer.ts` 两处调用（147、165 行） |
 | 11 | 磁盘莫名被日志吃掉 | 诊断文件会持续增长（`debounce-dbg.log` 曾到 3.8MB）、诊断日志堆放（§22） | 按 §22 清理；热路径日志一律 `logger.debug`，诊断用 `DSH_QQBOT_DEBUG=1` |
-| 12 | 引用别人的图片，机器人说看不到 / 反复找不存在的视觉工具 | ①注入规则过去只匹配 `msg.content`，而引用块只在 agent body 里；②内置提示文案里点名的 `modlens_read_image` / `analyze_image` 两个工具都不存在，宿主真名是 `read_image`；③鲸鱼人格示例的 preset 没挂 `dsh-tool-fs` | 见 [PROJECT-MEMORY.md](../MEMORY.md) 第 4 组，依据在 `docs/research/qqbot-ai-tone/quote-image/` |
+| 12 | 群里 `/new` 之后提问没人回，宿主侧也没开新回合 | 上一回合 `turn/end` 没到插件，`record.turnActive` 停在真值；开新会话时新档照抄这个标记，旧档 `turn/end` 又按旧 session id 查不到记录被丢，标记再也复位不了 | 已修（`turn-activity.ts` 的 `resetTurnState` / `healStuckTurn`）。旧进程仍卡时重启插件或宿主 |
+| 13 | 引用别人的图片，机器人说看不到 / 反复找不存在的视觉工具 | ①注入规则过去只匹配 `msg.content`，而引用块只在 agent body 里；②内置提示文案里点名的 `modlens_read_image` / `analyze_image` 两个工具都不存在，宿主真名是 `read_image`；③鲸鱼人格示例的 preset 没挂 `dsh-tool-fs` | 见 [PROJECT-MEMORY.md](../MEMORY.md) 第 4 组，依据在 `docs/research/qqbot-ai-tone/quote-image/` |
 
 ---
 
@@ -127,7 +128,8 @@ dsh plugin --profile desktop add <tgz>
 | 事项 | 现状依据 | 不做会怎样 |
 |---|---|---|
 | 人格改写还没有落盘 | 草稿在 `docs/research/qqbot-ai-tone/persona/`（`gpt-prefix.draft.md`、`whale-prefix.draft.md`、`changes.md`、`落地清单.md`），应用脚本 `apply-persona.mjs`（会先备份）、自检 `lint-persona.mjs` | 平均每条 34.9 个汉字、引号包词 79 次、加粗 39 次的问题保持原样（数字见第 5 组） |
-| 两处修复还在 PR 流程里 | ①引用图提示（`inject-rules.ts` 的文案与匹配范围）②单正文 / 引用快照 / 注入标签清洗（`outbound.ts`、`inbound.ts`、`strip-artifacts.ts`、`streaming-writer.ts`）。四份改动与验收记录在 `docs/research/qqbot-ai-tone/patch/`（`draft.md`、`patch.diff`） | 群里会继续出现连发多条、引用挂错、标签漏出；引用图只有在自己发图时才有提示 |
+| 两处修复已进 `main` | ①引用图提示（`inject-rules.ts` 的文案与匹配范围）②单正文 / 引用快照 / 注入标签清洗（`outbound.ts`、`inbound.ts`、`strip-artifacts.ts`、`streaming-writer.ts`）。提交 `fd7b550`；验收记录在 `docs/research/qqbot-ai-tone/patch/`（`draft.md`、`patch.diff`） | 生产插件目录仍是 1.13.34 的旧构建，要等下次 build 安装才生效 |
+| `/new` 后整群静默的修复已进 `main` | 提交 `958c8d3`（`turn-activity.ts` + `forkCurrentSession` 开新会话时清标记 + `healStuckTurn` + `/new` 超时与 try/catch + 回执兜底发送）；根因见 [PROJECT-MEMORY.md](../MEMORY.md) 第 6 组 | 线上进程里的 `turnActive` 还是卡死值，重启插件或宿主才恢复 |
 | `settings-reader.ts` 仍按约定的老路径拼 `settings.yaml` | `src/model/settings-reader.ts:110` 用 `resolveDshHome()`；`src/shared/utils.ts:23` 是 `DSH_HOME` 优先、否则 `~/.dsh` | 一旦 `DSH_HOME` 与 `~/.dsh` 不一致，`agent-default-model` 这层永远读不到（本机就是这种情况） |
 | 鲸鱼人格示例的 preset 缺 `dsh-tool-fs` | `{DSH_HOME}\profiles\desktop\cordis.patch.yml` 里两个 preset 块的注入列表不一致；修法脚本 `docs/research/qqbot-ai-tone/quote-image/add-tool-fs.mjs`（会备份，副本上验过只多两行） | 该人格读不了本地图片，给了路径也打不开 |
 | 出站清洗脚本还只是设计 | `docs/research/qqbot-ai-tone/outbound/`（`clean.mjs` 单测已过，实测加粗 39→0、分点 26→0、引号包词 145→18） | 排版类问题要靠人格改写先压住 |
@@ -135,7 +137,7 @@ dsh plugin --profile desktop add <tgz>
 
 ---
 
-## 7. 硬约束（违了就别提 PR）
+## 7. 硬约束（违了就别提交）
 
 1. **不许删旧会话目录**。历史上误删过一次，不可恢复；之后按规矩一律不删（见 [PROJECT-MEMORY.md](../MEMORY.md) 第 6 组）。清理类操作先请示，删除走回收站（本机用 send2trash）。
 2. **改运行时 / dist 等于改生产环境**。一律走 `src/` → `pnpm build` → tarball → 停宿主 → 安装这条链。
@@ -144,6 +146,8 @@ dsh plugin --profile desktop add <tgz>
    - 代码里的中性埋点（`senderName: '主人'`）保留，不要替换成真实昵称。
 4. **不写真实凭据**：`cordis.patch.yml` 里两个实例的 `appSecret` 是明文，任何文档、issue、截图都不要抄。
 5. **临时文件与一次性脚本放** `%TEMP%\.tmp-run\<会话 id>\`，不要扔在工作区或仓库里。
+6. **自己的仓库不用 PR 流程**。sterraMind 名下的仓库直接提交到 `main` 再推送，不走分支+PR（维护者 2026-11-29 的要求）。别人提的 PR 照旧走审查。
+7. **对外文字先过一遍「去 AI 味」技能**（`lieflat-less-ai-tone`）：提交信息、文档、给维护者的汇报发出前自查；第一版 PR 文案被指「太 AI」。
 
 ---
 

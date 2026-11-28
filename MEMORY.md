@@ -132,6 +132,7 @@
 | 未声明字段会被静默丢弃 | 面板上勾了保存、重载又跳回默认，原因是字段没有进 schema。决定：新增配置项必须同时改接口、schema、设置页 `FGROUPS` 三处 | `src/config.ts:557-559`、`:1138` 起 |
 | 回复闸门自相矛盾 | 模型同时传 `reply:false` 与正文时，闸门按「说了不开口又发了字」取消整轮，用户看到一个字不回。修法在 `d86a265`、`57ba27c` 两个提交 | `src/transport/outbound.ts:33-34`（`CONTRADICTORY_REPLY_FALSE_RE`）、`:79`（`buildViolationNotice`） |
 | 流式标签漏出 | 流式通道早期直接推模型原文，`<system-reminder>`、`<thinking>` 这类标签原样进群。修法：`stripInjectedTags()` 在流式两处调用，静态通道走 `stripOutboundArtifacts()` | `src/transport/strip-artifacts.ts:45`、`:57`、`:87`；`src/transport/streaming-writer.ts:147`、`:165` |
+| `/new` 之后整群静默 | 2026-11-28 23:18 与 11-29 00:36 两次 `/new` 之后群里零回复，新会话档里只有 `agent/inbox/spliced`、`turn/start` 为 0。上一回合卡在工具报错里，`turn/end` 没到，`record.turnActive` 停在真值；fork 只换 `sessionId`/`agent`/`handle`，新档继承这个标记；旧档 `turn/end` 到达时按旧 id 查不到记录被 `route()` 丢弃，标记再也复位不了，入站全走 `agent.inject`。修法：`turn-activity.ts` 把这些标记的读写收到一处，开新会话时清掉旧值，`healStuckTurn` 在超时后自己清零，`/new` 加超时与 try/catch，命令回执发不出去时改用主动消息再发一次 | `src/session/turn-activity.ts`、`src/session/session-manager.ts`（`forkCurrentSession`、`healStuckTurn`）、`src/transport/inbound.ts`、`src/gateway/debounce.ts`、`src/commands/session.ts`、`src/gateway/middleware-setup.ts`；提交 `958c8d3` |
 | dist 已入库 | `bee168b` 的提交信息是「提交 1.13.34 的 dist 构建产物，与 src 保持一致」；`.gitignore` 里没有 dist 规则。老文档（`MAINTAINER-NOTES` §3、`entry.js` 注释）仍写「不提交 dist」 | `git ls-files dist` 有 602 个文件；`.gitignore` 实测 |
 
 ---
@@ -146,3 +147,5 @@
 6. **凭据管理**：GitHub 凭据放仓库外的本地文件，`credential.helper` 叠加前先置空再挂 store，配套 `useHttpPath`（§2）。git 远程 URL 里带 token，任何文档都不要抄 URL 原文。
 7. **发布节奏**：commit 可以细，部署要攒；功能成形再部署；宿主运行中不跑 `dsh plugin update`（§5、§6）。
 8. **写文档的要求**：事实要带来源（文件加行号或章节号），不写「本次会话做了什么」；能表格就表格；避免空话（本项目的文档习惯见 `docs/MAINTAINER-NOTES.md` 开头几节）。
+9. **自己的仓库不用 PR**。sterraMind 名下的仓库直接提交 `main` 再推送，不走分支加 PR（维护者 2026-11-29 的要求）。
+10. **对外文字先过「去 AI 味」技能**（`lieflat-less-ai-tone`）：提交信息、文档、汇报发出前自查一遍。第一版 PR 文案被维护者指出「太 AI」。
