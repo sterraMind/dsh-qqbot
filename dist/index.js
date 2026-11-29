@@ -560,7 +560,16 @@ export async function apply(ctx, config) {
             const mountBridge = (c) => {
                 try {
                     bridgeMod.apply(c);
-                    logger.info(`[im-qqbot] settings host 桥已 apply(deps=${deps.join('+')})`);
+                    // 2026-11-29: 报一下实际注册进去多少条路由 —— 0 说明桥没装进宿主 webServer，
+                    // 设置面板就会报 "not found" is not valid JSON（2026-11-29 实测整进程 91 条全丢）。
+                    let routes = -1;
+                    try {
+                        const rc = bridgeMod.routeCount;
+                        if (typeof rc === 'function')
+                            routes = rc.call(bridgeMod);
+                    }
+                    catch { /* 桥版本没有该导出就跳过 */ }
+                    logger.info(`[im-qqbot] settings host 桥已 apply(deps=${deps.join('+')}, routes=${routes})`);
                 }
                 catch (err) {
                     logger.warn?.(`im-qqbot: settings host 桥 apply 异常: ${err instanceof Error ? err.message : String(err)}`);

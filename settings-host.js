@@ -53,7 +53,7 @@ function resolveProfileRoot() {
   } catch { /* ignore */ }
   const homeEnv = (process.env.DSH_HOME ?? '').trim();
   if (homeEnv) roots.push(join(homeEnv, 'profiles'));
-  roots.push(join(homedir(), '.dsh', 'profiles'));
+  if (!homeEnv) roots.push(join(DSH_HOME_DIR, 'profiles'));
   for (const base of roots) {
     try {
       for (const name of readdirSync(base)) {
@@ -600,25 +600,131 @@ const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'im
  *    path 重复 register 会抛错, 导致 apply 从该处中断, 其后所有路由全部未注册
  *    (实测: /group/botplay-events 的 GET+POST 同路径 → 其后 30 个路由缺失,
  *     dock 聊天视图/群发/审批全挂)。route() 本就接受 method 数组, 这里补按 path 去重。 */
-const routeByPath = new Map();
+/* ⚠️ 2026-11-29：路由登记表改成「进程单例 + 可复活」。
+ *   旧实现是模块级 Map 且每个 path 只 register 一次。一旦承载它的 fiber 被 dispose
+ *   （插件重载、实例重建、宿主重挂插件树），webServer 里的路由会跟着撤销，而这张表
+ *   仍然认为「已经注册过」→ 后续 apply 全部跳过 → 所有 /api/qqbot-settings/* 变 404，
+ *   设置面板报 "not found" is not valid JSON（实测整进程 91 条路由全丢）。
+ *   现在把 disposer 记下来并打 active 标记，inactive 时重新 register。 */
+const ROUTE_HUB = (globalThis.__qqbotSettingsRouteHub || (globalThis.__qqbotSettingsRouteHub = {
+  map: new Map(),
+  owners: new Set(),
+  keepAlive: null,
+}));
+const routeByPath = ROUTE_HUB.map;
+
+/** 记一个还活着的 ctx；该 fiber 被 dispose 时自动摘掉，keep-alive 只用活着的 ctx 重注册。 */
+function trackOwner(ctx) {
+  if (ROUTE_HUB.owners.has(ctx)) return;
+  ROUTE_HUB.owners.add(ctx);
+  try {
+    ctx.effect(() => () => { ROUTE_HUB.owners.delete(ctx); }, 'qqbot-settings: owner 生命周期');
+  } catch { ROUTE_HUB.owners.delete(ctx); }
+}
+
+/** 把一条路由真正注册进宿主 webServer，并把「fiber 死了」记为 inactive（好让下一轮重注册）。 */
+function mountRoute(ctx, path, reg) {
+  let dropped = false;
+  const disposeRoute = ctx.webServer.register({
+    kind: 'exact',
+    path,
+    handler: async (req, res) => {
+      if (!isTrusted(req)) return writeJson(res, 403, { error: 'refused: same-origin loopback only' });
+      const h = reg.handlers.get(String(req.method || '').toUpperCase());
+      if (!h) return writeJson(res, 405, { error: 'method not allowed' });
+      try { await h(req, res); } catch (e) { writeJson(res, 500, { error: String(e?.message ?? e) }); }
+    },
+  });
+  const drop = () => {
+    if (dropped) return;
+    dropped = true;
+    reg.active = false;
+    try { if (typeof disposeRoute === 'function') disposeRoute(); } catch { /* ignore */ }
+  };
+  reg.active = true;
+  reg.owner = ctx;
+  reg.dispose = drop;
+  try {
+    ctx.effect(() => drop, `qqbot-settings: ${path}`);
+  } catch { /* effect 失败不影响路由本身 */ }
+  return reg;
+}
+
+/** 每 5 秒看一次：有路由掉线就用还活着的 ctx 补回来。 */
+function startKeepAlive() {
+  if (ROUTE_HUB.keepAlive) return;
+  try {
+    ROUTE_HUB.keepAlive = setInterval(() => {
+      try {
+        let missing = false;
+        for (const reg of routeByPath.values()) if (reg.active !== true) { missing = true; break; }
+        if (!missing) return;
+        let aliveCtx = null;
+        for (const c of ROUTE_HUB.owners) {
+          try { if (c.webServer) { aliveCtx = c; break; } } catch { /* 已死 */ }
+        }
+        if (!aliveCtx) return;
+        let fixed = 0;
+        for (const [path, reg] of routeByPath) {
+          if (reg.active === true) continue;
+          try {
+            mountRoute(aliveCtx, path, reg);
+            fixed += 1;
+          } catch (e) {
+            // 宿主表里已经有这条 path：它还在，能用，主人不变。
+            if (/duplicate/i.test(String(e?.message ?? e))) reg.active = true;
+          }
+        }
+        if (fixed > 0) {
+          try {
+            appendFileSync(
+              join(DSH_HOME_DIR, 'qqbot-bridge-diag.log'),
+              `[${new Date().toISOString()}] 路由掉线后已补注册 ${fixed} 条 当前=${routeCount()}`,
+            );
+          } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
+    }, 2000);
+    ROUTE_HUB.keepAlive.unref?.();
+  } catch { /* ignore */ }
+}
+
 function route(ctx, method, path, handler) {
   const methods = (Array.isArray(method) ? method : [method]).map((m) => String(m).toUpperCase());
+  // 每个来 apply 的 ctx 都要记进 owners —— 哪怕这次没重新登记（路已经在了），
+  // 它也是「等下路掉线时可以拿来补注册」的后备。
+  trackOwner(ctx);
   let reg = routeByPath.get(path);
   if (!reg) {
-    reg = { handlers: new Map() };
+    reg = { handlers: new Map(), active: false, dispose: null };
     routeByPath.set(path, reg);
-    ctx.effect(() => ctx.webServer.register({
-      kind: 'exact',
-      path,
-      handler: async (req, res) => {
-        if (!isTrusted(req)) return writeJson(res, 403, { error: 'refused: same-origin loopback only' });
-        const h = reg.handlers.get(String(req.method || '').toUpperCase());
-        if (!h) return writeJson(res, 405, { error: 'method not allowed' });
-        try { await h(req, res); } catch (e) { writeJson(res, 500, { error: String(e?.message ?? e) }); }
-      },
-    }), `qqbot-settings: ${path}`);
+  }
+  // 主人是否还活着：owners 集合在那个 ctx 的 fiber dispose 时会把它摘掉。
+  const ownerAlive = !!reg.owner && ROUTE_HUB.owners.has(reg.owner);
+  if (reg.active !== true || !ownerAlive) {
+    // 登记已失效（fiber 被 dispose）或主人已经不在了：把宿主表里的旧登记摘掉，
+    // 否则同 path 重新 register 会撞 "webserver: duplicate exact route"。
+    if (typeof reg.dispose === 'function') {
+      try { reg.dispose(); } catch { /* ignore */ }
+    }
+    reg.active = false;
+    try {
+      mountRoute(ctx, path, reg);
+    } catch (e) {
+      // 宿主表里已经有这条 path：说明这条路还在（登记在别的 ctx 名下），能用，不中断 apply。
+      // 主人保持原样 —— 真正握着宿主表登记的那个 ctx dispose 时才该把它摘掉。
+      if (!/duplicate/i.test(String(e?.message ?? e))) throw e;
+      reg.active = true;
+    }
+    startKeepAlive();
   }
   for (const m of methods) reg.handlers.set(m, handler);
+}
+/** 已生效的桥路由条数（诊断用：0 = 桥没装进 webServer） */
+export function routeCount() {
+  let n = 0;
+  for (const reg of routeByPath.values()) if (reg && reg.active === true) n += 1;
+  return n;
 }
 
 // ── workspace 会话重排：SSE 中枢（全进程单例）──────────────────────────────
@@ -660,7 +766,7 @@ export function apply(ctx) {
     const probe = (n) => { try { return (ctx && ctx[n]) ? 'Y' : 'N'; } catch { return 'NO-INJECT'; } };
     const services = ['settings', 'webServer', 'agentPresets'].map((s) => s + '=' + probe(s)).join(' ');
     appendFileSync(
-      join(homedir(), '.dsh', 'qqbot-bridge-diag.log'),
+      join(DSH_HOME_DIR, 'qqbot-bridge-diag.log'),
       `[${new Date().toISOString()}] bridge apply 被调用 inject=${JSON.stringify(inject)} ${services}\n`,
     );
   } catch { /* 诊断失败不影响装载 */ }
@@ -682,6 +788,8 @@ export function apply(ctx) {
       } catch { /* 模块未部署时忽略 */ }
       writeJson(res, 200, {
         hasSettings, nss, describeErr, workspaceAttach,
+        // 2026-11-29: 路由条数 —— 0 表示桥没装进 webServer(设置面板会报 not found)
+        routesRegistered: routeCount(), routesTotal: routeByPath.size,
         // ★ issue #22 诊断：远程访问被 403 时看这里 —— 空集合说明 dsh web 没带 --trusted-host
         trustedHosts: [...trustedHostList()],
         hostHeader: req.headers?.host || '(无)',
@@ -1612,7 +1720,7 @@ export function apply(ctx) {
     let result = '';
     const z = getZlibSync();
     if (z) {
-      const root = join(homedir(), '.dsh', 'sessions', dirName);
+      const root = join(DSH_HOME_DIR, 'sessions', dirName);
       const stack = [root];
       let guard = 0;
       while (stack.length && guard++ < 200 && !result) {
@@ -1652,7 +1760,7 @@ export function apply(ctx) {
     try {
       const reg = (typeof ctx.get === 'function') ? ctx.get('workspaceRegistry') : null;
       if (reg && typeof reg.list === 'function') {
-        const sroot = join(homedir(), '.dsh', 'sessions', String(name || ''));
+        const sroot = join(DSH_HOME_DIR, 'sessions', String(name || ''));
         if (existsSync(sroot)) {
           const sidSet = new Set();
           const stack = [sroot];
@@ -1709,7 +1817,7 @@ export function apply(ctx) {
   }
   route(ctx, 'GET', '/api/qqbot-settings/workspaces', async (_req, res) => {
     try {
-      const sessionsRoot = join(homedir(), '.dsh', 'sessions');
+      const sessionsRoot = join(DSH_HOME_DIR, 'sessions');
       const out = [];
       if (existsSync(sessionsRoot)) {
         for (const ent of readdirSync(sessionsRoot, { withFileTypes: true })) {
@@ -3760,8 +3868,7 @@ export function apply(ctx) {
     if (now - wsSessionsCache.at < 5000) return wsSessionsCache.list;
     const out = [];
     try {
-      const home = process.env.USERPROFILE || process.env.HOME || '';
-      const root = home ? join(home, '.dsh', 'sessions') : '';
+      const root = join(DSH_HOME_DIR, 'sessions');
       if (root && existsSync(root)) {
         for (const wsDir of readdirSync(root)) {
           const wsPath = join(root, wsDir);
@@ -6439,8 +6546,7 @@ const WHY_MAP = { busy: '目标会话回合活跃,已等待至回合结束仍超
   function resolveWorkspaceBySid(sid) {
     const id = String(sid || '').trim();
     if (!id) return '';
-    const home = process.env.USERPROFILE || process.env.HOME || homedir();
-    const root = join(home, '.dsh', 'sessions');
+    const root = join(DSH_HOME_DIR, 'sessions');
     let wsDirs = [];
     try { wsDirs = readdirSync(root); } catch { return ''; }
     // 会话目录名可能是纯 uuid，也可能带 'session-' 前缀，两种都认
@@ -7105,4 +7211,13 @@ const WHY_MAP = { busy: '目标会话回合活跃,已等待至回合结束仍超
     }, 'qqbot-settings: 群发任务后台自动推进');
   } catch { /* 定时器失败不影响插件 */ }
 
+  // ── 桥装载结果(2026-11-29)────────────────────────────────────────────
+  // 用途: 宿主重启后看这条就知道桥有没有装进 webServer、装了多少条路由。
+  // 之前只有「apply 被调用」一条(且写死 ~/.dsh，迁移后写不出来)，看不出注册结果。
+  try {
+    appendFileSync(
+      join(DSH_HOME_DIR, 'qqbot-bridge-diag.log'),
+      `[${new Date().toISOString()}] bridge apply 完成 已注册路由=${routeCount()} 总登记=${routeByPath.size}\n`,
+    );
+  } catch { /* ignore */ }
 }

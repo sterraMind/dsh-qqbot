@@ -59,7 +59,7 @@
 | `src/model/settings-reader.ts:110` | 已改成 `resolveDshHome()`（2026-11-28 的 fork 修复） | 该文件不再是问题点 |
 | `src/shared/diag.ts:53` | 仍直接 `join(homedir(), '.dsh')` | 诊断输出会写到旧路径 |
 | `src/features/contextless-store.ts:72` | 用 `USERPROFILE/.dsh`，不看 `DSH_HOME` | 无上下文状态写到旧路径 |
-| `settings-host.js:56、663、1615、1712、3764、6443` | 多处 `join(homedir(), '.dsh', ...)`（会话列表、诊断日志） | `DSH_HOME` 与 `~/.dsh` 不同时，设置页的会话列表与日志读不到，表现为「读取异常」或空列表 |
+| `settings-host.js:56、663、1615、1712、3764、6443` | 2026-11-29 已改成 `DSH_HOME_DIR`（该常量在文件第 114 行，优先 `process.env.DSH_HOME`，否则回落 `homedir()/.dsh`） | 这一项不再是问题点 |
 
 ---
 
@@ -127,12 +127,13 @@
 | 旧会话目录被删 | 历史会话目录被删过一次，无法恢复。之后的规矩：**任何情况下不删旧会话目录**，清理类操作先请示，删除走回收站 | 维护者口述；`USER-GUIDE.md:879` 里 `/bot-new` 的语义也强调「保留旧会话历史」 |
 | 迁移 DSH_HOME 后的工作目录报错 | 宿主主目录从 `~/.dsh` 搬到 Scoop persist 目录后，插件里多处写死 `join(homedir(), '.dsh', ...)` 的读取点取不到文件，表现为实例 cwd 读不到、设置页改了没用 | `src/shared/utils.ts:18-21` 的注释（2026-11-28 fork）直接写明这一事故与统一修法 |
 | 模型被写死到某个第三方池 | `adoptHostModel` 每轮把宿主值反向写进 `model-prefs.json`，宿主默认指错池时，群里一直用错 provider | 机制见第 2 组；具体池名属口述 |
-| 设置页显示「读取异常」 | 设置页的会话列表与诊断日志由 `settings-host.js` 读取，它按 `~/.dsh` 找 sessions；`DSH_HOME` 搬迁后路径对不上，列表读空或报错 | `settings-host.js:1615`、`:1712`、`:3764`、`:6443` |
+| 设置页显示「读取异常」（路径原因） | 设置页的会话列表与诊断日志由 `settings-host.js` 读取，它原先按 `~/.dsh` 找 sessions；`DSH_HOME` 搬迁后路径对不上，列表读空或报错。2026-11-29 已把这几处改成 `DSH_HOME_DIR` | `settings-host.js:1615`、`:1712`、`:3764`、`:6443`；改动见第 6 组「设置面板 404」一行 |
 | 整份 Config 标 `volatile` 引发自反馈 | 2026-09-24：插件写 profile patch → 宿主当热更新提交 → 插件重读配置 → 再写 → 无限循环，dsh 启动卡死刷二维码。决定：顶层 Config 永不标 `volatile` | `src/config.ts:1287-1292` |
 | 未声明字段会被静默丢弃 | 面板上勾了保存、重载又跳回默认，原因是字段没有进 schema。决定：新增配置项必须同时改接口、schema、设置页 `FGROUPS` 三处 | `src/config.ts:557-559`、`:1138` 起 |
 | 回复闸门自相矛盾 | 模型同时传 `reply:false` 与正文时，闸门按「说了不开口又发了字」取消整轮，用户看到一个字不回。修法在 `d86a265`、`57ba27c` 两个提交 | `src/transport/outbound.ts:33-34`（`CONTRADICTORY_REPLY_FALSE_RE`）、`:79`（`buildViolationNotice`） |
 | 流式标签漏出 | 流式通道早期直接推模型原文，`<system-reminder>`、`<thinking>` 这类标签原样进群。修法：`stripInjectedTags()` 在流式两处调用，静态通道走 `stripOutboundArtifacts()` | `src/transport/strip-artifacts.ts:45`、`:57`、`:87`；`src/transport/streaming-writer.ts:147`、`:165` |
-| `/new` 之后整群静默 | 2026-11-28 23:18 与 11-29 00:36 两次 `/new` 之后群里零回复，新会话档里只有 `agent/inbox/spliced`、`turn/start` 为 0。上一回合卡在工具报错里，`turn/end` 没到，`record.turnActive` 停在真值；fork 只换 `sessionId`/`agent`/`handle`，新档继承这个标记；旧档 `turn/end` 到达时按旧 id 查不到记录被 `route()` 丢弃，标记再也复位不了，入站全走 `agent.inject`。修法：`turn-activity.ts` 把这些标记的读写收到一处，开新会话时清掉旧值，`healStuckTurn` 在超时后自己清零，`/new` 加超时与 try/catch，命令回执发不出去时改用主动消息再发一次 | `src/session/turn-activity.ts`、`src/session/session-manager.ts`（`forkCurrentSession`、`healStuckTurn`）、`src/transport/inbound.ts`、`src/gateway/debounce.ts`、`src/commands/session.ts`、`src/gateway/middleware-setup.ts`；提交 `958c8d3` |
+| `/new` 之后整群静默 | 2026-11-28 23:18 与 11-29 00:36 两次 `/new` 之后群里零回复，新会话档里只有 `agent/inbox/spliced`、`turn/start` 为 0。上一回合卡在工具报错里，`turn/end` 没到，`record.turnActive` 停在真值；fork 只换 `sessionId`/`agent`/`handle`，新档继承这个标记；旧档 `turn/end` 到达时按旧 id 查不到记录被 `route()` 丢弃，标记再也复位不了，入站全走 `agent.inject`。修法：`turn-activity.ts` 把这些标记的读写收到一处，开新会话时清掉旧值，`healStuckTurn` 在超时后自己清零，`/new` 加超时与 try/catch，命令回执发不出去时改用主动消息再发一次 | `src/session/turn-activity.ts`、`src/session/session-manager.ts`（`forkCurrentSession`、`healStuckTurn`）、`src/transport/inbound.ts`、`src/gateway/debounce.ts`、`src/commands/session.ts`、`src/gateway/middleware-setup.ts`；提交 `4eefd27` |
+| 设置面板 404「读取异常: not found is not valid JSON」 | 2026-11-29 查清：插件的 91 条 exact 路由一条都没注册进宿主 webServer，请求落到 `dsh-client-connection` 的 `/api` 共享处理器，回纯文本 404。原因是 `settings-host.js` 的 `route()` 用模块级 Map 按 path 去重、只 register 一次；承载它的 fiber 一旦 dispose（插件重载、实例重建、宿主重挂插件树、/tools-reload），宿主表里的路由随 fiber 撤销，而 Map 仍认为注册过，之后的 apply 全部跳过。修法：路由表改成进程单例（`globalThis.__qqbotSettingsRouteHub`），带 `owners` 集合与 2 秒一次的 keep-alive，掉线的路由自动用还活着的 ctx 补注册；`mountRoute` 抛 duplicate 时不中断 apply | `settings-host.js` 的 `ROUTE_HUB`、`mountRoute`、`startKeepAlive`、`routeCount`；`src/index.ts` 的 `mountBridge` 会把 `routeCount()` 打进日志 |
 | dist 已入库 | `bee168b` 的提交信息是「提交 1.13.34 的 dist 构建产物，与 src 保持一致」；`.gitignore` 里没有 dist 规则。老文档（`MAINTAINER-NOTES` §3、`entry.js` 注释）仍写「不提交 dist」 | `git ls-files dist` 有 602 个文件；`.gitignore` 实测 |
 
 ---
