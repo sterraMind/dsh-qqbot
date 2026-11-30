@@ -17,7 +17,7 @@ import { applyExtToolVisibility } from './channel-tools.js';
 import { describeNsConflict, nsPathsOf, scanNsOwners } from './features/ns-guard.js';
 void getProfileDir;
 import { runQrSetup, persistCredentialsToProfile } from './setup.js';
-import { diagWrite } from './shared/diag.js';
+import { bootTrace } from './shared/diag.js';
 // 2026-09-24 关闭"启动自动扫码"后，这些符号保留给设置页路径使用；此处显式引用避免 TS 未使用报错。
 void runQrSetup;
 void persistCredentialsToProfile;
@@ -346,7 +346,8 @@ export async function apply(ctx, config) {
     //   而现有日志只有"连不上"，看不出是①读错了 profile 的设置文件、②宿主没重启还拿着旧值、
     //   还是③同一个 appId 被另一个 profile/实例顶掉。
     //   这里只写 appId 与 secret 的**末 4 位**（绝不写明文），配合文件名就能一眼对上是哪份配置。
-    //   输出受 diagLog 开关控制（默认关，零开销），文件：{DSH_HOME}/qqbot-boot-diag.log
+    //   输出走 bootTrace（2026-11-30：无条件落盘，不受 diagLog 开关控制；每次启动一行）
+    //   文件：{DSH_HOME}/qqbot-boot-diag.log
     try {
         let profName = '';
         try {
@@ -355,7 +356,7 @@ export async function apply(ctx, config) {
         catch {
             profName = '';
         }
-        diagWrite('qqbot-boot-diag', `ns=${String(ns)} appId=${String(appId)} secretTail=${String(appSecret).slice(-4)} len=${String(appSecret).length}`
+        bootTrace('qqbot-boot-diag', `ns=${String(ns)} appId=${String(appId)} secretTail=${String(appSecret).slice(-4)} len=${String(appSecret).length}`
             + ` ownKeys=${Object.keys(ownSettings).length} file=${ownSettingsFile} hasCred=${hasCred} profile=${profName || '(空)'}`);
         // ★ issue #21：secret 被掩码污染时要显式告警，而不是等反复鉴权失败（100016）才有人查。
         //   真实 QQ 机器人 secret 是 32 位字母数字；写成 8 个星号说明被 /read 的掩码写回过了。
@@ -363,10 +364,10 @@ export async function apply(ctx, config) {
             const sc = String(appSecret || "");
             if (sc && /^[*•●＊]+$/.test(sc)) {
                 logger.warn(`[qqbot] ⚠ appSecret 疑似被掩码污染 (ns=${ns}, 值="${sc}")，鉴权必然 100016。请到账号设置页重新填写真实 secret。`);
-                diagWrite("qqbot-boot-diag", `ALERT ns=${String(ns)} appSecret 是掩码串（${sc.length} 个字符），需要重新填写`);
+                bootTrace("qqbot-boot-diag", `ALERT ns=${String(ns)} appSecret 是掩码串（${sc.length} 个字符），需要重新填写`);
             }
             else if (sc && sc.length !== 32) {
-                diagWrite("qqbot-boot-diag", `WARN ns=${String(ns)} appSecret 长度 ${sc.length}（正常 32 位），留意是否为异常值`);
+                bootTrace("qqbot-boot-diag", `WARN ns=${String(ns)} appSecret 长度 ${sc.length}（正常 32 位），留意是否为异常值`);
             }
         }
         catch { /* 告警失败不影响启动 */ }

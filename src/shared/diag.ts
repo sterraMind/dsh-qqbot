@@ -113,6 +113,17 @@ function rotateIfNeeded(file: string, incoming: number): void {
   } catch { /* ignore */ }
 }
 
+/** 追加一行日志（自动补时间戳与换行、建目录、超限轮转、更新内存计数） */
+function appendRow(name: string, line: string): void {
+  const file = diagPathFor(name);
+  const row = `${new Date().toISOString()} ${String(line ?? '')}\n`;
+  const bytes = Buffer.byteLength(row, 'utf8');
+  try { mkdirSync(dirname(file), { recursive: true }); } catch { /* ignore */ }
+  rotateIfNeeded(file, bytes);
+  appendFileSync(file, row, 'utf8');
+  sizes.set(file, knownSize(file) + bytes);
+}
+
 /**
  * 写一行诊断日志（**全插件唯一入口**）。
  *
@@ -125,13 +136,28 @@ function rotateIfNeeded(file: string, incoming: number): void {
 export function diagWrite(name: string, line: string): void {
   if (!state.enabled) return;
   try {
-    const file = diagPathFor(name);
-    const row = `${new Date().toISOString()} ${String(line ?? '')}\n`;
-    const bytes = Buffer.byteLength(row, 'utf8');
-    try { mkdirSync(dirname(file), { recursive: true }); } catch { /* ignore */ }
-    rotateIfNeeded(file, bytes);
-    appendFileSync(file, row, 'utf8');
-    sizes.set(file, knownSize(file) + bytes);
+    appendRow(name, line);
+  } catch { /* 诊断日志失败绝不影响主链 */ }
+}
+
+/**
+ * boot 类生命周期事件：**无条件落盘**（不看 enabled 开关，也不受 diagLog 配置控制）。
+ *
+ * —— 为什么单独开这条通道（2026-11-30 线上复盘）——
+ * 事故形态：宿主重启后插件静默不加载，bot.start() 之后到 ready 之间就断了，
+ * 报错只进宿主控制台；而 diagWrite 默认关 ⇒ 事后一页日志都没有，
+ * 排查只能靠副作用文件（hello-hook.json / group-audit.jsonl 的 mtime）反推窗口。
+ * features/channel-tools.ts:151-159 已经踩过同一个坑并留下结论：
+ * 「无条件写，不走 diagWrite/diagLog 那套——默认关会让排查者误以为没跑，其实是没记」。
+ * 本次 boot 诊断沿用该结论。
+ *
+ * 写入量受控：只由生命周期事件调用（宿主启动 → effect 装载 → bot.start() →
+ * ready/resumed/error/exit，每次启动十余行），不随消息量增长；
+ * 仍走同一套 2MB 轮转与 DSH_HOME 定位。
+ */
+export function bootTrace(name: string, line: string): void {
+  try {
+    appendRow(name, line);
   } catch { /* 诊断日志失败绝不影响主链 */ }
 }
 

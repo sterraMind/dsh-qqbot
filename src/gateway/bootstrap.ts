@@ -22,7 +22,7 @@ import { buildUserAgent } from '../shared/index.js';
 import type { ImQQBotConfig, BotplayEventConfig } from '../config.js';
 import type { Logger } from '../types.js';
 import { setupMiddlewares } from './middleware-setup.js';
-import { configureDiag, diagWrite } from '../shared/diag.js';
+import { bootTrace, configureDiag, diagWrite } from '../shared/diag.js';
 import { dataRootOf, migrateLegacyData, stickerDirOf } from './data-root.js';
 import {setAvatarFetcher, kickAvatarRefresh} from '../features/bot-avatar.js';
 import { setImageAggregateHooks, initAggregateRegistry, noteOurAttachment } from '../features/image-aggregate.js';
@@ -1218,22 +1218,47 @@ export async function bootstrapGateway(
     { global: true },
   );
 
+  // ★ 2026-11-30：boot 生命周期事件一律走 bootTrace（无条件落盘）。
+//   复盘：2026-11-30 凌晨宿主重启后机器人离线，失败点在 bot.start() 到 ready 之间，
+//   错误只进宿主控制台；diagWrite 默认关 ⇒ 事后零日志。bootTrace 保证
+//   「宿主启动 → effect 装载 → 启动 bot → ready/error」四时刻每次都留一行。
+const botWithState = bot as unknown as { connectionState?: unknown };
+  const stateLine = (): string => {
+    try { return botWithState.connectionState === undefined ? '' : ` state=${JSON.stringify(botWithState.connectionState)}`; }
+    catch { return ''; }
+  };
+
   bot.on('error', (err: unknown) => {
     logger.error(`bot error: ${err instanceof Error ? err.message : String(err)}`);
     setBotOnline(myNs, false);
     // 2026-10-25：连接失败也落盘 —— "控制台以前有 Bot ready 现在没有了"必须能事后查。
-    try { diagWrite('qqbot-boot-diag', `bot error ns=${String(myNs)} appId=${String(config.appId)} err=${err instanceof Error ? err.message : String(err)}`); } catch { /* 忽略 */ }
+    // 2026-11-30：改为 bootTrace（开关关着也写），并把 cause 链补上（WebSocket 失败的关键在 cause）。
+    try {
+      bootTrace('qqbot-boot-diag', `bot error ns=${String(myNs)} appId=${String(config.appId)} err=${err instanceof Error ? err.message : String(err)} path=${typeof err === 'object' && err !== null && 'path' in err ? String((err as { path?: unknown }).path) : '-'}`);
+      let cause: unknown = err;
+      for (let depth = 1; depth <= 3; depth += 1) {
+        if (typeof cause !== 'object' || cause === null || !('cause' in cause)) break;
+        const next: unknown = (cause as { cause?: unknown }).cause;
+        if (next === undefined) break;
+        const text = next instanceof Error ? next.message : String(next);
+        bootTrace('qqbot-boot-diag', `bot error cause#${depth} ns=${String(myNs)} ${text}`);
+        if (next instanceof Error && next.stack) {
+          bootTrace('qqbot-boot-diag', `bot error cause#${depth} stack ns=${String(myNs)} ${String(next.stack).split('\n').slice(0, 6).join(' | ')}`);
+        }
+        cause = next;
+      }
+    } catch { /* 忽略 */ }
   });
 
   bot.on('resumed', () => {
     setBotOnline(myNs, true);
-    try { diagWrite('qqbot-boot-diag', `bot resumed ns=${String(myNs)} appId=${String(config.appId)}`); } catch { /* 忽略 */ }
+    try { bootTrace('qqbot-boot-diag', `bot resumed ns=${String(myNs)} appId=${String(config.appId)}${stateLine()}`); } catch { /* 忽略 */ }
   });
 
   bot.on('ready', () => {
     setBotOnline(myNs, true);
     console.log(`[im-qqbot] Bot ready! appId=${config.appId}`);
-    try { diagWrite('qqbot-boot-diag', `bot ready ns=${String(myNs)} appId=${String(config.appId)}`); } catch { /* 忽略 */ }
+    try { bootTrace('qqbot-boot-diag', `bot ready ns=${String(myNs)} appId=${String(config.appId)}${stateLine()}`); } catch { /* 忽略 */ }
   });
 
   // ── 生命周期 ──
@@ -1246,10 +1271,16 @@ export async function bootstrapGateway(
   (ctx as unknown as { effect(fn: () => (() => Promise<void>) | void, name?: string): void })
     .effect(() => {
       logger.info(`Starting bot (appId=${config.appId})`);
-      try { diagWrite('qqbot-boot-diag', `starting bot ns=${String(myNs)} appId=${String(config.appId)} secretTail=${String(config.appSecret).slice(-4)}`); } catch { /* 忽略 */ }
+      try { bootTrace('qqbot-boot-diag', `starting bot ns=${String(myNs)} appId=${String(config.appId)} secretTail=${String(config.appSecret).slice(-4)}`); } catch { /* 忽略 */ }
       bot.start().catch((err: unknown) => {
         logger.error(`Bot start failed: ${err instanceof Error ? err.message : String(err)}`);
-        try { diagWrite('qqbot-boot-diag', `bot start failed ns=${String(myNs)} appId=${String(config.appId)} err=${err instanceof Error ? err.message : String(err)}`); } catch { /* 忽略 */ }
+        try {
+          bootTrace('qqbot-boot-diag', `bot start failed ns=${String(myNs)} appId=${String(config.appId)} err=${err instanceof Error ? err.message : String(err)} path=${typeof err === 'object' && err !== null && 'path' in err ? String((err as { path?: unknown }).path) : '-'}`);
+          const next: unknown = err instanceof Error && 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
+          if (next !== undefined) {
+            bootTrace('qqbot-boot-diag', `bot start failed cause ns=${String(myNs)} ${next instanceof Error ? next.message : String(next)}`);
+          }
+        } catch { /* 忽略 */ }
       });
 
       // M3 定时唤醒调度器(与 bot 同生命周期; 任务到点 followup → 回复经出站链路主动推送)
