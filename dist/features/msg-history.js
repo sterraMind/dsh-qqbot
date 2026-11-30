@@ -249,7 +249,10 @@ function newestOf(rows) {
 let defaultRoot = '';
 /** 各实例的历史根（dataRoot → {dataRoot}/.qqbot/msg-history） */
 const roots = new Map();
-let writeTick = 0;
+// ★ CodeRabbit #96：多实例共用一个进程时，单一计数器会让「每 200 次触发一次」只对
+//   计数归零那一刻正在写入的那个 root 生效，其它 root 长期不被清理。
+//   改为按 root 分别累计：每个数据根自己数满 200 次就清理自己。
+const writeTicks = new Map();
 /**
  * 取某个实例的历史根。
  * ★ 2026-11-28（fork）：多实例共用一个宿主进程时本模块只加载一次 —— 原来只有一个
@@ -466,8 +469,11 @@ function writeDownloadLinks(root, scope, peerId, rec) {
         return undefined;
     // 幂等：同一条消息只落一次（入站拼提示先调一次，台账写入时再调一次）
     const id = String(rec.id ?? '');
-    if (id) {
-        const hit = LINKED.get(id);
+    // ★ CodeRabbit #96：缓存键必须带上 root+scope+peerId —— 多实例共进程时，两个实例的同一条消息
+    //   id 会各自落一份文件，只按 id 记会把别的实例的文件路径回给当前实例。
+    const linkKey = id ? `${root}|${scope}|${peerId}|${id}` : '';
+    if (linkKey) {
+        const hit = LINKED.get(linkKey);
         if (hit)
             return { fp: hit, script: existsSync(hit.replace(/\.txt$/, '-dl.mjs')) };
     }
@@ -500,8 +506,8 @@ function writeDownloadLinks(root, scope, peerId, rec) {
         }
         catch { /* 脚本写失败不影响 txt，但要如实告诉调用方 */ }
         pruneDownloadLinks(dir, rec.t);
-        if (id) {
-            LINKED.set(id, fp);
+        if (linkKey) {
+            LINKED.set(linkKey, fp);
             if (LINKED.size > 2000) {
                 const first = LINKED.keys().next();
                 if (!first.done)
@@ -632,9 +638,15 @@ export function appendMsgHistory(scope, peerId, rec, dataRoot) {
     catch {
         return;
     }
-    writeTick = (writeTick + 1) % 200;
-    if (writeTick === 0)
+    const tickKey = String(dataRoot ?? '');
+    const t = (writeTicks.get(tickKey) ?? 0) + 1;
+    if (t % 200 === 0) {
+        writeTicks.set(tickKey, 0);
         pruneOld(dataRoot);
+    }
+    else {
+        writeTicks.set(tickKey, t);
+    }
 }
 /**
  * ★ 按「被引用的内容」反查原主（2026-11-14，主人定：归属就用历史台账，不另开独立账）。

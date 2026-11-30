@@ -46,6 +46,11 @@ import { appendFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { archiveSessionDurably, attachSessionToWorkspaceWithRetry, unarchiveSession } from './workspace-attach.js';
+// ★ 2026-11-30（主人：对两个机器人预设禁用交互卡片工具）：render_ui / ask_with_ui 是
+//   @an-an-618/dsh-intelligent-ui 在宿主全局层注册的工具，preset 清单管不到全局注册
+//   （preset 只装载自己那棵 PresetTree 的插件），只能在 agent 作用域上 restrict deny。
+//   每个 agent 的 ctx 只 deny 一次（WeakSet 防重复 append）。
+const cardToolsMasked = new WeakSet();
 /** 通道工具注册诊断: 默认关闭; 设环境变量 QQBOT_DIAG_FILE 启用 */
 const SM_DIAG_FILE = process.env.QQBOT_DIAG_FILE || '';
 function diagSm(line) {
@@ -895,7 +900,10 @@ export class SessionManager {
                 // ★ 2026-11-27：resume 沿用会话档案里记录的 header（那时还没写 reasoningEffort），
                 //   agentOptions 只对**新建**会话生效 ⇒ 已存在的会话恢复出来仍是 thinking:disabled。
                 //   这里显式再下发一次强度（实测：22:07–22:08 那批旧会话就是因此一直没有思考）。
-                this.applyModelRoute(agent, resumeRoute ?? route, 'resume-effort');
+                // ★ CodeRabbit #96：仅当 QQ 侧有明确 override 时才把 provider/model 一起覆盖；
+                //   无 override 时保留宿主恢复出的 provider/model，只补 reasoningEffort。
+                const hasOverride = this.modelResolver.hasOverride(key, sessionId);
+                this.applyModelRoute(agent, resumeRoute ?? route, 'resume-effort', { effortOnly: !hasOverride });
                 this.logger.info(`resumed session: key=${key} preset=${agentPreset ?? 'none'} route=${resumeRoute ? `${resumeRoute.provider}/${resumeRoute.model}` : 'session-own'}`);
                 // 更新配置指纹(会话已存在且配置一致 → 指纹刷新为当前值)
                 try {
@@ -1144,7 +1152,7 @@ export class SessionManager {
             reasoningEffort: route.effort ?? DEFAULT_REASONING_EFFORT,
         };
     }
-    applyModelRoute(agent, route, label) {
+    applyModelRoute(agent, route, label, opts) {
         if (!route)
             return;
         const a = agent;
@@ -1161,6 +1169,15 @@ export class SessionManager {
                 //   强度根本没写进宿主 ⇒ 下一轮 adoptHostModel 又按宿主的旧强度把偏好改回去（主人实测：切 high 又变回 low）。
                 const effectiveEffort = route.effort ?? DEFAULT_REASONING_EFFORT;
                 const sameEffort = (cur?.reasoningEffort ?? '') === effectiveEffort;
+                // ★ CodeRabbit #96：resume 恢复路径 —— 无 QQ override 时**只补 reasoningEffort**，
+                //   provider/model 保留宿主恢复出的选择，避免 QQ 默认路由把 web/宿主设置覆盖回退。
+                if (opts?.effortOnly) {
+                    if (sameEffort)
+                        return;
+                    m.select({ ...(cur ?? {}), reasoningEffort: effectiveEffort });
+                    this.logger.info(`getOrCreate: ${label} 仅补思考强度(agent.model.select) ${cur?.provider ?? '?'}/${cur?.model ?? '?'} effort=${effectiveEffort}`);
+                    return;
+                }
                 if (cur?.provider === route.provider && cur?.model === route.model && sameEffort)
                     return;
                 // 保留宿主可能存在的其它字段（reasoningEffort 等），只换 provider/model
@@ -1185,6 +1202,9 @@ export class SessionManager {
             this.logger.warn(`getOrCreate: ${label} 无法应用模型路由（agent 既无 model 也无 options）: ${route.provider}/${route.model}`);
             return;
         }
+        // ★ CodeRabbit #96：旧宿主无 provider/model 选择器；effort-only 恢复路径跳过 provider/model 改写。
+        if (opts?.effortOnly)
+            return;
         if (liveOpts.provider !== route.provider || liveOpts.model !== route.model) {
             agent.options = {
                 ...liveOpts,
@@ -1380,6 +1400,29 @@ export class SessionManager {
             sessionKey: sk,
         });
         traceContextless('[ctxtool-claim] 回合开始同步 ctx=' + String(smart) + ' sk=' + sk);
+        this.maskCardTools(ctxOfTool);
+    }
+    /** 在本实例管理的 agent 作用域上屏蔽交互卡片工具（render_ui / ask_with_ui）。
+     *  这些工具只在桌面 GUI 里有意义，QQ 会话里调用了模型只会看到 JSON 回执；
+     *  preset 层无法移除宿主全局注册，这里按 agent 作用域 deny（先例：dsh-timeline
+     *  对 planning 工具的同款限制）。桌面 GUI 会话不经过本方法，不受影响。
+     *  工具名在当前宿主不存在时静默跳过（版本兼容）。 */
+    maskCardTools(ctxOfTool) {
+        try {
+            if (ctxOfTool === null || typeof ctxOfTool !== 'object')
+                return;
+            if (cardToolsMasked.has(ctxOfTool))
+                return;
+            const tools = ctxOfTool.tools;
+            if (typeof tools?.restrict !== 'function')
+                return;
+            tools.restrict({ deny: ['render_ui', 'ask_with_ui'] });
+            cardToolsMasked.add(ctxOfTool);
+            traceContextless('[ctxtool-claim] 已屏蔽卡片工具 render_ui/ask_with_ui');
+        }
+        catch (err) {
+            traceContextless('[ctxtool-claim] 屏蔽卡片工具失败(不影响其余工具): ' + (err instanceof Error ? err.message : String(err)));
+        }
     }
     /** cwd 分流(通用, 不写死实例名): 只对本实例配置的 cwd 匹配的 agent 注入本实例群守则。
      *  每个实例在 patch 里配自己的 cwd + settingsNs, 即自动分流;
@@ -1963,6 +2006,9 @@ export class SessionManager {
                         traceContextless('[ctxtool] 会话 key 未知 → 保持现状(不动注册表)');
                     else
                         traceContextless('[ctxtool] 两个来源都拿不到 ctx，跳过');
+                    // ★ 2026-11-30：卡片工具屏蔽（幂等），每步都兜一次，防止 claim 路径没走到时漏网
+                    if (ctxOfTool)
+                        this.maskCardTools(ctxOfTool);
                     traceContextless('[ctxtool-env] dataRoot=' + String(dataRootSmart) + ' sk=' + skTool);
                 }
                 catch (e) {

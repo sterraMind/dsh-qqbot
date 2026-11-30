@@ -42,6 +42,39 @@ const PAIRED_INJECTED_RE = /<(system-reminder|thinking|analysis|reasoning)\b[^>]
 const LONE_INJECTED_TAG_RE = /<\/?(?:system-reminder|thinking|analysis|reasoning)\b[^>]*>/gi;
 /** 流式途中的半个块：只有开标签、还没等到闭合 → 从开标签起全部丢掉（partialTail 时启用） */
 const OPEN_TAIL_INJECTED_RE = /<(system-reminder|thinking|analysis|reasoning)\b[^>]*>[\s\S]*$/i;
+/**
+ * 时间上下文注入行（2026-11-30）。DSH 的 dsh-time-context 在每个 step 前以 user 消息注入三行英文：
+ *   Time sampled while preparing turn 151, step 17: 2026-11-30T19:51:04+08:00[Asia/Shanghai]
+ *   Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.
+ *   Elapsed since the preceding step context: 10m 52s.
+ * 模型会把它们当正文复述出去（QQ 里看到整段英文时间戳）。这三行有固定开头，按行整行删。
+ */
+const TIME_CONTEXT_LINE_RE = /^[ \t]*(?:Time sampled while preparing turn \d+, step \d+:|Browser time zone for this request:|Elapsed since the preceding step context:)[^\n]*(?:\r?\n|$)/gm;
+/** 三行的开头原文，用于流式通道识别"还没收全的半行" */
+const TIME_CONTEXT_HEADS = [
+    'Time sampled while preparing turn',
+    'Browser time zone for this request:',
+    'Elapsed since the preceding step context:',
+];
+/**
+ * 流式通道里最后一行可能只到一半（"Elapsed since the precedin"），
+ * 逐段比对这些固定开头的公共前缀，够长（≥10 字符）就整行丢掉。
+ */
+function stripTimeContextTail(text) {
+    const m = /(^|\n)([ \t]*)([^\n]*)$/.exec(text);
+    if (!m)
+        return text;
+    const tail = m[3] ?? '';
+    if (!tail)
+        return text;
+    for (const head of TIME_CONTEXT_HEADS) {
+        const n = Math.min(tail.length, head.length);
+        if (n >= 10 && tail.slice(0, n) === head.slice(0, n)) {
+            return text.slice(0, text.length - tail.length);
+        }
+    }
+    return text;
+}
 /** 引用短号 [rf:xxx]：只在流式通道里删（静态通道要靠它查台账，删了引用功能就失效） */
 const REF_TAG_LOOSE_RE = /\[rf:[^\]\s]{1,32}\]/gi;
 /**
@@ -58,6 +91,13 @@ export function stripInjectedTags(text, opts) {
     if (opts?.partialTail === true)
         out = out.replace(OPEN_TAIL_INJECTED_RE, '');
     out = out.replace(LONE_INJECTED_TAG_RE, '');
+    // 时间上下文注入行同样会被模型照抄：整行删；流式途中的半行按固定开头前缀丢掉
+    const beforeLines = out;
+    out = out.replace(TIME_CONTEXT_LINE_RE, '');
+    if (opts?.partialTail === true)
+        out = stripTimeContextTail(out);
+    if (out !== beforeLines && out.endsWith('\n'))
+        out = out.slice(0, -1); // 删行后留下的收尾换行收掉
     if (opts?.stripRefTag === true)
         out = out.replace(REF_TAG_LOOSE_RE, '');
     return out;

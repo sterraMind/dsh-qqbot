@@ -258,6 +258,12 @@ export declare class SessionManager {
      * ⚠️ 只做同步动作（emit 不 await 监听器）；任何异常静默，绝不能影响入站主链。
      */
     private syncScopedToolsOnClaim;
+    /** 在本实例管理的 agent 作用域上屏蔽交互卡片工具（render_ui / ask_with_ui）。
+     *  这些工具只在桌面 GUI 里有意义，QQ 会话里调用了模型只会看到 JSON 回执；
+     *  preset 层无法移除宿主全局注册，这里按 agent 作用域 deny（先例：dsh-timeline
+     *  对 planning 工具的同款限制）。桌面 GUI 会话不经过本方法，不受影响。
+     *  工具名在当前宿主不存在时静默跳过（版本兼容）。 */
+    private maskCardTools;
     /** cwd 分流(通用, 不写死实例名): 只对本实例配置的 cwd 匹配的 agent 注入本实例群守则。
      *  每个实例在 patch 里配自己的 cwd + settingsNs, 即自动分流;
      *  其他实例/项目(web、别的 cwd)的 agent 一律不注入, 避免群守则污染非本 bot 会话。 */

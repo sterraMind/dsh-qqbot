@@ -1140,7 +1140,8 @@ export async function handleInbound(
   //   它们没唤醒，塞图纯属白烧 token。
   try {
     if (config.imageAggregate?.enabled === true) {
-      const aggBlocks = await buildAggregateBlocks(`${scope}:${peerId}`, record.agent, logger);
+      // ★ CodeRabbit #96：带上本实例数据根 → 用发起聚合实例的宿主存图能力（多实例共进程时不串用）
+      const aggBlocks = await buildAggregateBlocks(`${scope}:${peerId}`, record.agent, logger, dataRootOf(config));
       if (aggBlocks && aggBlocks.length > 0) {
         const prev = (message as unknown as { content?: ContentBlock[] }).content ?? content;
         message = createUserMessage({ content: [...prev, ...aggBlocks], source: { kind: 'user' as const } });

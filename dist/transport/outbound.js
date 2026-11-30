@@ -8,6 +8,7 @@ import { noteThinking } from '../features/thinking-log.js';
 import { noteTurnSignals, extractInnerText, applyTurnAttitude } from '../features/four-source.js';
 import { getLastSender } from '../features/attitude.js';
 import { formatToolResult } from './tool-presenter.js';
+import { looksLikeForwardReplyIntent } from '../features/gate-intent.js';
 /**
  * `reply_gate` 的参数里是不是"判定静默"？
  *
@@ -19,16 +20,19 @@ import { formatToolResult } from './tool-presenter.js';
  * 那些 abort **不是故障，是有意行为**（关闸就是要停），不该当报错展示。
  * 所以这里只看参数、不解析结果 —— 闸门一关就把整个回合的工具展示全部静音。
  */
-/** reason 含这些词说明模型其实想回复，却把 reply 传成了 false（27B 无思考时的布尔语义反转）。 */
-const CONTRADICTORY_REPLY_FALSE_RE = /需要回复|要回复|该回|回复一下|回一下|回答|必须回|得回|需要回/u;
-export function isGateSilence(rawArgs) {
+export function isGateSilence(rawArgs, scope) {
     try {
         const a = JSON.parse(String(rawArgs ?? ''));
         if (a?.reply !== false)
             return false;
+        // ★ CodeRabbit #96：私聊闸门恒开（channel-tools 对 c2c 直接放行、不 cancel），回合会继续说话，
+        //   所以私聊绝不能设 gateSilenced —— 否则模型真正要说的正文会被这里吞掉。群聊相同参数保持静默。
+        if (scope === 'c2c')
+            return false;
         const reason = typeof a?.reason === 'string' ? a.reason : '';
         // reason 与 reply 自相矛盾：模型想回却传了 false —— 不当静默，避免误吞后续 aborted 并让回合有机会继续。
-        if (CONTRADICTORY_REPLY_FALSE_RE.test(reason))
+        // 判定与 channel-tools 共用（否定/已处理理由不算正向意图）。
+        if (looksLikeForwardReplyIntent(reason))
             return false;
         return true;
     }
@@ -789,7 +793,7 @@ class OutboundRouter {
         // 回复闸门判定静默 → 本回合从这一刻起**所有工具结果都不发**
         //   （模型常在闸门后还想顺手记点东西，那些调用会被连带 abort；
         //    主人 2026-09-14："改成直接停止 llm 的回合，而不是报错"）
-        if (call.name === 'reply_gate' && isGateSilence(call.args)) {
+        if (call.name === 'reply_gate' && isGateSilence(call.args, record.scope)) {
             this.gateSilenced.add(record.sessionKey);
             this.logger.debug(`im-qqbot: 回复闸门判定静默 → 本回合工具展示全部静音 (${record.sessionKey})`);
             return;

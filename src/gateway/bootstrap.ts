@@ -249,6 +249,8 @@ export async function bootstrapGateway(
   // ★ 2026-11-06（issue #40 图片聚合）：把"模型是否支持读图"和"存图成附件"两件宿主能力交出去。
   //   探测口径与宿主 fs/tool-fs 的 read_image 完全一致：**必须由解析后的路由显式声明 image 输入**
   //   （undefined = 老模型没声明 ⇒ 当作不支持，宁可不聚合，也别把图塞进纯文本模型报错）。
+  // ★ CodeRabbit #96：多实例共进程时，存图/探测能力必须按**本实例**的 dataRoot 分键登记，
+  //   不再依赖模块级「最后注册的赢」——否则别的实例的聚合图会走本实例的宿主存图。
   try {
     setImageAggregateHooks({
       probeImageInput: async (agent: unknown) => {
@@ -279,7 +281,7 @@ export async function bootstrapGateway(
         try { const id = (ref as { attachmentId?: string } | undefined)?.attachmentId; if (id) noteOurAttachment(id, dataRootOf(config)); } catch { /* ignore */ }
         return ref ? { attachment: ref } : undefined;
       },
-    });
+    }, dataRootOf(config));
     try { initAggregateRegistry(dataRootOf(config)); } catch { /* 台账初始化失败不影响主链 */ }
     logger.info?.('im-qqbot: 已注入图片聚合的模型探测/存图能力');
   } catch { /* 注入失败 = 聚合功能静默不可用，不影响运行 */ }

@@ -53,7 +53,22 @@ function registryOf(dataRoot) {
     const got = registries.get(key);
     if (got)
         return got;
-    return defaultRegistry;
+    // ★ CodeRabbit #96：显式传了 dataRoot 却查不到 → 该实例的台账还没初始化，
+    //   绝不能回退到 defaultRegistry（那是**别的实例**的台账，会把附件 ID 记到隔壁数据根）。
+    //   按同一约定给这个根自建台账（{dataRoot}/.qqbot/aggregate-ids.json）并读回已有 id。
+    const reg = { file: join(key, '.qqbot', 'aggregate-ids.json'), ids: new Set() };
+    try {
+        if (existsSync(reg.file)) {
+            const arr = JSON.parse(readFileSync(reg.file, 'utf8'));
+            if (Array.isArray(arr))
+                for (const id of arr)
+                    if (typeof id === 'string' && id)
+                        reg.ids.add(id);
+        }
+    }
+    catch { /* 台账坏了就当空 */ }
+    registries.set(key, reg);
+    return reg;
 }
 /** 装配期调用：把我们产出的附件 id 台账绑到数据根上（跨重启也认得） */
 export function initAggregateRegistry(dataRoot) {
@@ -110,8 +125,8 @@ export function isOurAttachment(id, dataRoot) {
         return false;
     const key = String(dataRoot ?? '');
     if (key) {
-        const reg = registries.get(key) ?? defaultRegistry;
-        return reg.ids.has(v);
+        // ★ CodeRabbit #96：只查该实例**自己**的台账（未登记则按上面自建），不查 defaultRegistry/别的实例。
+        return registryOf(key).ids.has(v);
     }
     if (defaultRegistry.ids.has(v))
         return true;
@@ -120,14 +135,36 @@ export function isOurAttachment(id, dataRoot) {
             return true;
     return false;
 }
-let probeImageInput;
-let saveImage;
-/** bootstrap 装配期注入（每次启动覆盖一次，幂等） */
-export function setImageAggregateHooks(hooks) {
+const hooksByRoot = new Map();
+let lastHooks = {};
+/** bootstrap 装配期注入（幂等；多实例各按自己的 dataRoot 登记一份） */
+export function setImageAggregateHooks(hooks, dataRoot) {
     if (hooks.probeImageInput)
-        probeImageInput = hooks.probeImageInput;
+        lastHooks.probeImageInput = hooks.probeImageInput;
     if (hooks.saveImage)
-        saveImage = hooks.saveImage;
+        lastHooks.saveImage = hooks.saveImage;
+    if (dataRoot) {
+        const key = String(dataRoot);
+        const got = hooksByRoot.get(key);
+        if (got) {
+            if (hooks.probeImageInput)
+                got.probeImageInput = hooks.probeImageInput;
+            if (hooks.saveImage)
+                got.saveImage = hooks.saveImage;
+        }
+        else {
+            hooksByRoot.set(key, { probeImageInput: hooks.probeImageInput, saveImage: hooks.saveImage });
+        }
+    }
+}
+/** 按实例数据根取聚合能力；没给 dataRoot → 最后注册的一份（单实例约定） */
+function hooksFor(dataRoot) {
+    const key = String(dataRoot ?? '');
+    const got = key ? hooksByRoot.get(key) : undefined;
+    return {
+        probe: got?.probeImageInput ?? lastHooks.probeImageInput,
+        save: got?.saveImage ?? lastHooks.saveImage,
+    };
 }
 /** 取某会话的缓冲（没有就建） */
 function bufferOf(key) {
@@ -260,11 +297,16 @@ function senderLegend(items) {
  * @param key 会话键
  * @param agent 当前会话 agent（探测模型能力用）
  * @param logger 日志
+ * @param dataRoot 发起聚合的实例数据根（多实例：决定用哪份存图能力）
  */
-export async function buildAggregateBlocks(key, agent, logger) {
+export async function buildAggregateBlocks(key, agent, logger, dataRoot) {
     const items = pendingAggImages(key);
     if (items.length === 0)
         return undefined;
+    // ★ CodeRabbit #96：按实例数据根取能力；不传 dataRoot 的旧调用方落到最后注册的一份（单实例场景不受影响）
+    const hk = hooksFor(dataRoot);
+    const probeImageInput = hk.probe;
+    const saveImage = hk.save;
     if (!probeImageInput || !saveImage) {
         logger?.debug?.('[图片聚合] 宿主钩子没注入（没重启 dsh？），跳过');
         return undefined;

@@ -30,6 +30,21 @@ describe('isGateSilence — 认得出"闸门判定静默"', () => {
     expect(isGateSilence(JSON.stringify({ reason: '群友继续聊重口题材，未@我，静默', reply: false }))).toBe(true);
   });
 
+  // ★ CodeRabbit #96：否定/已处理理由不应被当成正向回复意图
+  it('否定式“未@我，不需要回复” → 仍是静默（不误判为矛盾）', () => {
+    expect(isGateSilence(JSON.stringify({ reason: '未@我，不需要回复', reply: false }))).toBe(true);
+  });
+  it('已处理“已经有群友回答了” → 仍是静默（不误判为矛盾）', () => {
+    expect(isGateSilence(JSON.stringify({ reason: '已经有群友回答了', reply: false }))).toBe(true);
+  });
+  // ★ CodeRabbit #96：私聊 reply:false 放行时不得设置 gateSilenced
+  it('私聊 scope=c2c 且 reply:false → 不是静默（不设 gateSilenced）', () => {
+    expect(isGateSilence(JSON.stringify({ reason: '私聊静默', reply: false }), 'c2c')).toBe(false);
+  });
+  it('群聊 scope=group 且 reply:false → 仍是静默', () => {
+    expect(isGateSilence(JSON.stringify({ reason: '未@我，静默', reply: false }), 'group')).toBe(true);
+  });
+
   it('字段缺失 / 坏 JSON / 空 → 一律当"不是静默"（宁可多展示，不可误吞）', () => {
     expect(isGateSilence(JSON.stringify({ reason: '只写了理由' }))).toBe(false);
     expect(isGateSilence('not json')).toBe(false);

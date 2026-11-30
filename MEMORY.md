@@ -118,6 +118,10 @@
 
 验收标准：六项指标里至少四项达标才算可用（`verify/plan.md`）。禁词表只会把词递给模型，拦截必须放在发送前（`outbound/README.md`）。
 
+### 5.1 27B 级模型的语气控制方案
+
+人设写法调研（含四篇来源与「问题 → 改法」对照）在 `docs/research/qqbot-ai-tone/rp-qwen38.md`：人设要短、锋利靠短句节奏不靠脏字、结构词全禁、回复要求约束格式（纯文本禁 markdown）、工具调用声明为后台能力。27B 对「短人设 + 末尾格式约束 + 语气词锚点」的遵循度最好，对长人设与禁词表的遵循度有限。
+
 ---
 
 ## 6. 历史事故与决定
@@ -135,6 +139,9 @@
 | `/new` 之后整群静默 | 2026-11-28 23:18 与 11-29 00:36 两次 `/new` 之后群里零回复，新会话档里只有 `agent/inbox/spliced`、`turn/start` 为 0。上一回合卡在工具报错里，`turn/end` 没到，`record.turnActive` 停在真值；fork 只换 `sessionId`/`agent`/`handle`，新档继承这个标记；旧档 `turn/end` 到达时按旧 id 查不到记录被 `route()` 丢弃，标记再也复位不了，入站全走 `agent.inject`。修法：`turn-activity.ts` 把这些标记的读写收到一处，开新会话时清掉旧值，`healStuckTurn` 在超时后自己清零，`/new` 加超时与 try/catch，命令回执发不出去时改用主动消息再发一次 | `src/session/turn-activity.ts`、`src/session/session-manager.ts`（`forkCurrentSession`、`healStuckTurn`）、`src/transport/inbound.ts`、`src/gateway/debounce.ts`、`src/commands/session.ts`、`src/gateway/middleware-setup.ts`；提交 `4eefd27` |
 | 设置面板 404「读取异常: not found is not valid JSON」 | 2026-11-29 查清：插件的 91 条 exact 路由一条都没注册进宿主 webServer，请求落到 `dsh-client-connection` 的 `/api` 共享处理器，回纯文本 404。原因是 `settings-host.js` 的 `route()` 用模块级 Map 按 path 去重、只 register 一次；承载它的 fiber 一旦 dispose（插件重载、实例重建、宿主重挂插件树、/tools-reload），宿主表里的路由随 fiber 撤销，而 Map 仍认为注册过，之后的 apply 全部跳过。修法：路由表改成进程单例（`globalThis.__qqbotSettingsRouteHub`），带 `owners` 集合与 2 秒一次的 keep-alive，掉线的路由自动用还活着的 ctx 补注册；`mountRoute` 抛 duplicate 时不中断 apply | `settings-host.js` 的 `ROUTE_HUB`、`mountRoute`、`startKeepAlive`、`routeCount`；`src/index.ts` 的 `mountBridge` 会把 `routeCount()` 打进日志 |
 | dist 已入库 | `bee168b` 的提交信息是「提交 1.13.34 的 dist 构建产物，与 src 保持一致」；`.gitignore` 里没有 dist 规则。老文档（`MAINTAINER-NOTES` §3、`entry.js` 注释）仍写「不提交 dist」 | `git ls-files dist` 有 602 个文件；`.gitignore` 实测 |
+| 卡片工具只能在 agent 作用域屏蔽 | 维护者要求对两个机器人预设禁用交互卡片工具（`render_ui` / `ask_with_ui`）。核实结论：这两个工具由 `@an-an-618/dsh-intelligent-ui` 在宿主全局层注册，preset 清单的 `disabled: true` 只作用于 preset 自己那棵 PresetTree，移除不了全局注册（`@deepseek-ai/dsh-tools` 的 `view()` 对继承来的全局工具仍可见，只有本层限制或同名遮蔽能去掉）。修法：在 agent 作用域上 `tools.restrict({ deny: [...] })`，只影响本实例管理的 bot agent | `src/session/session-manager.ts` 的 `syncScopedToolsOnClaim` 与 pre-step 两处调用 `maskCardTools`（WeakSet 防重复）；先例 `@deepseek-ai/dsh-tools/src/index.ts` 的 `restrict` 与 `dsh-timeline` delegation 的同款用法 |
+| 模型复述时间注入行 | `dsh-time-context` 每步注入三行英文时间文本，27B 本地模型会原样复述到 QQ 正文。修法：`stripTimeContextTail()` 与 `TIME_CONTEXT_LINE_RE` 整行清洗，流式与静态两路都过 | `src/transport/strip-artifacts.ts`（2026-11-30 提交）；`src/transport/streaming-writer.ts` 流式调用 |
+| 两个预设补上 skill 与 fs 工具 | gpt 预设实例补 `skill-filesystem` 与 `tool-skill`（此前不能调 skill），whale 预设实例补同样两项加 `tool-fs`（此前引用图读不了）。改的是运行配置 `profiles/desktop/cordis.patch.yml` 的 insert 块内插件清单，重启宿主生效 | 备份 `.bak-skill-2026-11-30T21-15-00`；写法和 `preset-standard` 的两行式一致；whale 原有三个插件（persona、tool-web、tool-executor-ptc） |
 
 ---
 

@@ -27,11 +27,18 @@ type ImageSaver = (data: Uint8Array, mediaType: 'image/png' | 'image/jpeg' | 'im
     width?: number;
     height?: number;
 } | undefined>;
-/** bootstrap 装配期注入（每次启动覆盖一次，幂等） */
-export declare function setImageAggregateHooks(hooks: {
+/**
+ * ★ CodeRabbit #96：同进程多实例时，每个实例注入的是**自己宿主**的存图能力（attachments 服务），
+ *   模块级单份变量会被最后注册的实例覆盖 ⇒ 实例 A 的聚合图走实例 B 的宿主存图、
+ *   附件 ID 也登记进 B 的数据根。现按 dataRoot 分键登记；取用时优先发起聚合的实例，
+ *   最后注册的一份只作为不传 dataRoot 的调用方的兜底（单实例约定）。
+ */
+type ImageHooks = {
     probeImageInput?: ImageProbe;
     saveImage?: ImageSaver;
-}): void;
+};
+/** bootstrap 装配期注入（幂等；多实例各按自己的 dataRoot 登记一份） */
+export declare function setImageAggregateHooks(hooks: ImageHooks, dataRoot?: string): void;
 /**
  * 把一条消息里的图片塞进环形缓冲。
  *
@@ -72,10 +79,11 @@ export declare function stitchAggImages(items: AggImage[]): Promise<{
  * @param key 会话键
  * @param agent 当前会话 agent（探测模型能力用）
  * @param logger 日志
+ * @param dataRoot 发起聚合的实例数据根（多实例：决定用哪份存图能力）
  */
 export declare function buildAggregateBlocks(key: string, agent: unknown, logger?: {
     debug?: (m: string) => void;
     warn?: (m: string) => void;
-}): Promise<ContentBlock[] | undefined>;
+}, dataRoot?: string): Promise<ContentBlock[] | undefined>;
 export {};
 //# sourceMappingURL=image-aggregate.d.ts.map

@@ -26,6 +26,7 @@ import { makeExtCaps } from './features/ext-capabilities.js';
 import { verifyHuman, groupRegistryPath } from './api/group-admin.js';
 import { readGroupMembers } from './features/chat-ledger.js';
 import { readMsgHistory, latestMsgHistory, historyDebug, latestGroupId } from './features/msg-history.js';
+import { looksLikeForwardReplyIntent } from './features/gate-intent.js';
 import * as broadcastQueue from './features/broadcast.js';
 import { wakeSessionAgent, safeAppendUserMessage } from './features/group-hub.js';
 import { managersOf, findManagerByPeer, findManagerBySessionId } from './features/session-registry.js';
@@ -1257,8 +1258,9 @@ export async function apply(ctx, opts) {
                 //   不会写"需要回复/要回复/该回/回复一下/回一下/回答/必须回/得回/需要回"。命中矛盾时不 cancel，
                 //   返回明确回执让模型直接开口；正常静默（reason 不含这些词）仍走原 cancel 路径，零额外开销。
                 const reason = typeof args.reason === 'string' ? args.reason : '';
-                const CONTRADICTORY_REPLY_FALSE = /需要回复|要回复|该回|回复一下|回一下|回答|必须回|得回|需要回/u;
-                if (CONTRADICTORY_REPLY_FALSE.test(reason)) {
+                // ★ CodeRabbit #96：判定与 outbound.ts 共用 looksLikeForwardReplyIntent ——
+                //   「未@我，不需要回复」「已经有群友回答了」这类否定/已处理理由不算正向意图，仍按静默处理。
+                if (looksLikeForwardReplyIntent(reason)) {
                     return { ok: true, stopped: false, note: '(自相矛盾：reason 说要回复却传 reply=false —— 直接写你要说的那句话，不要再调本工具，也不要静默)' };
                 }
                 try {
@@ -1342,6 +1344,9 @@ export async function apply(ctx, opts) {
     // ⚠️ 升级 0.1.2-rc.1 后补强(2026-09-05): web 直连 agent 可能不在 SessionManager 会话表里,
     //    findSessionRec 失败 → 旧逻辑直接 return undefined, manageGroup 兜底形同虚设。
     //    改为: 找不到会话也回退到全局桥 manager(groupAdmin.enabled 且 manageGroup 非空即可用)。
+    // ★ CodeRabbit #96：必须连带返回**选中实例**的 dataRoot —— 走下面桥扫描回退选中了实例 B 时，
+    //   后续历史查询（latestGroupId/readMsgHistory 等）若再从会话上下文取根会落到别的实例的数据根，
+    //   于是「当前群」/撤回查的都是隔壁实例的历史。
     function groupAdminOf(exec) {
         try {
             const s = findSessionRec(channelOf(exec), exec);
@@ -1358,7 +1363,7 @@ export async function apply(ctx, opts) {
                     || (t && t.scope === 'group' ? t.targetId : undefined)
                     || s.ch.manager.manageGroup
                     || undefined;
-                return { client, gid };
+                return { client, gid, dataRoot: s.ch.manager.dataRoot || undefined };
             }
             // 会话表无此 agent(web 直连等): 遍历全局桥, 找第一个"群管理开启 + 配了 manageGroup"的实例
             for (const b of channelBridges) {
@@ -1368,7 +1373,7 @@ export async function apply(ctx, opts) {
                         continue;
                     const mg = b.manager.manageGroup;
                     if (mg)
-                        return { client, gid: mg };
+                        return { client, gid: mg, dataRoot: b.manager.dataRoot || undefined };
                 }
                 catch { /* 跳过坏桥 */ }
             }
@@ -1853,7 +1858,7 @@ export async function apply(ctx, opts) {
             // ⚠️ 数据根 ≠ 工作目录: manager.dataRoot = dataRootOf(config)(本机=<cwd>\AI\dshqqbot),
             // 而 manager.cwd = config.cwd(本机=<cwd>\AI)。2026-09-12 主人实测发现我一开始写成了 cwd,
             // 结果广播任务落到 AI\.qqbot\(旧位置), dock 在 dshqqbot\.qqbot\ 里根本看不到。
-            const root = ch?.manager?.dataRoot ?? managersOf()[0]?.dataRoot ?? managersOf()[0]?.cwd;
+            const root = ch?.manager?.dataRoot ?? ga?.dataRoot ?? managersOf()[0]?.dataRoot ?? managersOf()[0]?.cwd;
             if (!root)
                 return { ok: false, msg: '找不到数据根(无已注册实例)' };
             if (!ga)
@@ -1945,7 +1950,9 @@ export async function apply(ctx, opts) {
         async execute(args, exec) {
             const a = args;
             const ch = channelOf(exec);
-            const root = ch?.manager?.dataRoot ?? managersOf()[0]?.dataRoot ?? managersOf()[0]?.cwd;
+            const ga = groupAdminOf(exec);
+            // ★ CodeRabbit #96：数据根优先跟随选中实例（ga 可能来自桥扫描选中实例 B），别直接落到 managersOf()[0]
+            const root = ch?.manager?.dataRoot ?? ga?.dataRoot ?? managersOf()[0]?.dataRoot ?? managersOf()[0]?.cwd;
             if (!root)
                 return { ok: false, msg: '找不到数据根(无已注册实例)' };
             const file = join(root, '.qqbot', 'target-groups.json');
@@ -2299,7 +2306,8 @@ export async function apply(ctx, opts) {
             const ga = groupAdminOf(exec);
             if (!ga)
                 return { ok: false, msg: '群管理未开启或非群会话' };
-            const ctxRoot = await resolveCtxDataRoot(exec);
+            // ★ CodeRabbit #96：优先用选中实例自己的数据根，取不到再回退会话上下文
+            const ctxRoot = ga.dataRoot || (await resolveCtxDataRoot(exec));
             const gid = String(args.gid ?? '').trim() || ga.gid || latestGroupId(ctxRoot);
             if (!gid)
                 return { ok: false, msg: '当前不是群会话且未指定 gid, 无法确定目标群' };
@@ -2339,7 +2347,8 @@ export async function apply(ctx, opts) {
             const ga = groupAdminOf(exec);
             if (!ga)
                 return { ok: false, msg: '群管理未开启或非群会话' };
-            const ctxRoot = await resolveCtxDataRoot(exec);
+            // ★ CodeRabbit #96：优先用选中实例自己的数据根，取不到再回退会话上下文
+            const ctxRoot = ga.dataRoot || (await resolveCtxDataRoot(exec));
             const gid = String(args.gid ?? '').trim() || ga.gid || latestGroupId(ctxRoot);
             if (!gid)
                 return { ok: false, msg: '当前不是群会话且未指定 gid, 无法确定目标群' };
@@ -2391,7 +2400,8 @@ export async function apply(ctx, opts) {
             const ga = groupAdminOf(exec);
             if (!ga)
                 return { ok: false, msg: '群管理未开启或非群会话' };
-            const ctxRoot = await resolveCtxDataRoot(exec);
+            // ★ CodeRabbit #96：优先用选中实例自己的数据根，取不到再回退会话上下文
+            const ctxRoot = ga.dataRoot || (await resolveCtxDataRoot(exec));
             const gid = String(args.gid ?? '').trim() || ga.gid || latestGroupId(ctxRoot);
             if (!gid)
                 return { ok: false, msg: '当前不是群会话且未指定 gid' };
@@ -2526,7 +2536,8 @@ export async function apply(ctx, opts) {
                 const ga = groupAdminOf(exec);
                 if (!ga)
                     return { ok: false, msg: '群管理未开启或非群会话' };
-                const ctxRoot = await resolveCtxDataRoot(exec);
+                // ★ CodeRabbit #96：优先用选中实例自己的数据根，取不到再回退会话上下文
+                const ctxRoot = ga.dataRoot || (await resolveCtxDataRoot(exec));
                 const gid = String(args.gid ?? '').trim() || ga.gid || latestGroupId(ctxRoot);
                 if (!gid)
                     return { ok: false, msg: '当前不是群会话且未指定 gid' };
@@ -2672,7 +2683,8 @@ export async function apply(ctx, opts) {
             const ga = groupAdminOf(exec);
             if (!ga)
                 return { ok: false, msg: '群管理未开启或非群会话' };
-            const ctxRoot = await resolveCtxDataRoot(exec);
+            // ★ CodeRabbit #96：优先用选中实例自己的数据根，取不到再回退会话上下文
+            const ctxRoot = ga.dataRoot || (await resolveCtxDataRoot(exec));
             const gid = String(args.gid ?? '').trim() || ga.gid || latestGroupId(ctxRoot);
             if (!gid)
                 return { ok: false, msg: '当前不是群会话且未指定 gid' };
@@ -2756,7 +2768,8 @@ export async function apply(ctx, opts) {
             const ga = groupAdminOf(exec);
             if (!ga)
                 return { ok: false, msg: '群管理未开启或非群会话' };
-            const ctxRoot = await resolveCtxDataRoot(exec);
+            // ★ CodeRabbit #96：优先用选中实例自己的数据根，取不到再回退会话上下文
+            const ctxRoot = ga.dataRoot || (await resolveCtxDataRoot(exec));
             const gid = String(args.gid ?? '').trim() || ga.gid || latestGroupId(ctxRoot);
             if (!gid)
                 return { ok: false, msg: '当前不是群会话且未指定 gid, 无法确定目标群' };

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ConfigSchema, EditableConfigSchema } from './config.js';
 import { bootstrapGateway } from './gateway/index.js';
-import { getProfileDir, resolveEnv, resolveProfileName, dshHomePath } from './shared/index.js';
+import { getProfileDir, resolveEnv, resolveProfileName, resolveDshHome, dshHomePath } from './shared/index.js';
 import { warmSessions } from './features/warm-sessions.js';
 import { setOutboundLastCtxFallback, outboundSenderOf } from './features/ext-outbound.js';
 import { applyExtToolVisibility } from './channel-tools.js';
@@ -295,7 +295,8 @@ export async function apply(ctx, config) {
     //   环境（DSH 走 `ctx.get('profileContext').name`，DSH_PROFILE 只在每次 shell/工具调用时临时注入），
     //   于是这里永远拿到空 → 永远落 `_default/`，"web 与 desktop 各写各的"形同虚设。
     //   改用 `resolveProfileName()`（环境变量 → 代码位置 → 宿主扫描兜底，细节见 src/shared/utils.ts）。
-    const nsPaths = nsPathsOf(process.env.DSH_HOME || join(homedir(), '.dsh'), String(ns), resolveProfileName());
+    // ★ CodeRabbit #96：DSH_HOME 带首尾空白时路径会跟着带空白 → 读错设置文件。统一走 resolveDshHome()（与宿主一致：trim 后为空才回 ~/.dsh）
+    const nsPaths = nsPathsOf(resolveDshHome(), String(ns), resolveProfileName());
     const ownSettingsFile = nsPaths.file;
     const readOwnSettings = () => {
         try {
@@ -379,7 +380,7 @@ export async function apply(ctx, config) {
     // 一起被换掉（实测：web 的配置被 desktop 覆盖、QQ 连接被顶掉后收不到消息）。
     // 这里只做**只读探测 + 告警**：不改任何 profile 文件、也不阻断启动。
     try {
-        const nsHome = process.env.DSH_HOME || join(homedir(), '.dsh');
+        const nsHome = resolveDshHome(); // 同 297：trim 后判定，避免首尾空白读错路径
         const myProfile = resolveProfileName();
         const owners = scanNsOwners(nsHome, ns);
         const others = owners.filter((p) => p !== myProfile);

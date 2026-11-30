@@ -131,3 +131,46 @@ describe('stripOutboundArtifacts — 开关与边界', () => {
     expect(stripOutboundArtifacts(s, ON)).toBe(s);
   });
 });
+
+describe('时间上下文注入行（2026-11-30）', () => {
+  const BLOCK = [
+    'Time sampled while preparing turn 151, step 17: 2026-11-30T19:51:04+08:00[Asia/Shanghai]',
+    'Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.',
+    'Elapsed since the preceding step context: 10m 52s.',
+  ].join('\n');
+
+  it('三行整块删掉，正文保留', () => {
+    expect(stripInjectedTags(BLOCK + '\n正文一句')).toBe('正文一句');
+  });
+
+  it('三行在末尾（没有结尾换行）也删掉', () => {
+    expect(stripInjectedTags('正文一句\n' + BLOCK)).toBe('正文一句');
+  });
+
+  it('只有第一行也删', () => {
+    expect(stripInjectedTags('Time sampled while preparing turn 151, step 17: 2026-11-30T19:51:04+08:00[Asia/Shanghai]\n正文'))
+      .toBe('正文');
+  });
+
+  it('句子中间提到这些词不会被误删（只删行首整行）', () => {
+    const s = '他说 Time sampled while preparing turn 这种话不算注入';
+    expect(stripInjectedTags(s)).toBe(s);
+  });
+
+  it('流式途中的半行（还没收全）也丢掉', () => {
+    expect(stripInjectedTags('正文\nElapsed since the precedin', { partialTail: true })).toBe('正文');
+  });
+
+  it('流式没有半行时不动', () => {
+    expect(stripInjectedTags('正文一句', { partialTail: true })).toBe('正文一句');
+  });
+
+  it('静态通道也清（默认开）', () => {
+    expect(stripOutboundArtifacts(BLOCK + '\n啊呜', undefined)).toBe('啊呜');
+  });
+
+  it('配 stripInjectedTags=false 就不清（跟标签同一个开关）', () => {
+    const s = BLOCK + '\n啊呜';
+    expect(stripOutboundArtifacts(s, { stripInjectedTags: false })).toBe(s);
+  });
+});
