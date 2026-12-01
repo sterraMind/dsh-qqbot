@@ -28,3 +28,7 @@ docs/research/**/verify/before/
 .claude/
 .serena/
 CLAUDE.md
+
+# 本地产物：gh 设备态 + 误生成的 %SystemDrive% 缓存目录
+.local/
+%SystemDrive%/
